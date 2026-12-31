@@ -21,6 +21,9 @@ const bridgeSource = `(function () {
   var synthetic = typeof WeakSet === 'function' ? new WeakSet() : null;
   var pointerStart = null;
   var suppressClickUntil = 0;
+  // 无协议且不足一屏的固定分页 H5：桥接自己派发方向键翻页，用它记住逻辑页，
+  // 让控台/讲台的 go-page 能按差值补齐方向键次数（不上报假页码）。
+  var logicalPage = 1;
   var pageKeys = { ArrowLeft: 'previous', ArrowUp: 'previous', PageUp: 'previous', ArrowRight: 'next', ArrowDown: 'next', PageDown: 'next' };
   var blockers = 'a,button,input,textarea,select,label,summary,details,audio,video,[contenteditable],[role="button"],[role="link"],[role="textbox"],[onclick],[data-h5-turn="off"]';
   function api() {
@@ -123,13 +126,20 @@ const bridgeSource = `(function () {
     try {
       if (!callApi(api(), direction)) dispatchSynthetic(direction);
     } catch (error) {}
+    if (!api()) logicalPage = Math.max(1, logicalPage + (direction === 'next' ? 1 : -1));
     setTimeout(report, 0);
   }
   function goPage(page) {
     if (!isFinite(page) || Math.floor(page) !== page || page < 1) return;
     var course = api();
     if (!course) {
-      if (scrollPaged()) scrollToPage(page);
+      if (scrollPaged()) { scrollToPage(page); return; }
+      var blindDelta = page - logicalPage;
+      if (!blindDelta) return;
+      var blindSteps = Math.min(Math.abs(blindDelta), 20);
+      var blindDirection = blindDelta > 0 ? 'next' : 'previous';
+      for (var blindIndex = 0; blindIndex < blindSteps; blindIndex += 1) dispatchSynthetic(blindDirection);
+      logicalPage = Math.max(1, logicalPage + (blindDelta > 0 ? blindSteps : -blindSteps));
       return;
     }
     if (typeof course.goToPage === 'function') {

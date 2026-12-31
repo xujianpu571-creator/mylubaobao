@@ -28,7 +28,8 @@ type Preview = { status: 'loading' | 'ready' | 'error'; url?: string; pageCount?
 /**
  * 控台导播台：讲台画布下方的课件预览条。
  * 左侧添加课件，横向卡片单选即切到讲台（16:9 缩略图：图片直读、PDF/Word 惰性取首屏、其它类型用图标）；
- * 选中 PDF/Word/PPT/H5/Keynote 时在条头提供翻页与页数跳转（PPT 页数取自解析后的 deck 并按讲台同一隐藏页规则步进，H5/Keynote 的总页数来自讲台滚动分屏上报）。
+ * 选中 PDF/Word/PPT/H5/Keynote 时在条头提供翻页与页数跳转（PPT 页数取自解析后的 deck 并按讲台同一隐藏页规则步进，H5/Keynote 的总页数来自讲台滚动分屏上报，
+ * H5 未上报总页数时仍可下一页与跳页，由讲台翻页结果回报）。
  */
 export function AdminCourseStrip({
   assets, layout, coursePage, disabled, uploading, uploadPercent, loadError,
@@ -161,13 +162,18 @@ export function AdminCourseStrip({
     ? (pptUrl && pptStatus?.key === pptUrl && pptStatus.state === 'error' ? '无法读取 PPT 页数。' : '')
     : pagedKind && pagedKind !== 'html' && pagedKind !== 'keynote' && activePreview?.status === 'error' ? '无法读取课件页数。' : '';
   const currentPage = coursePage.page;
+  // H5 在总页数未上报（无协议且不足一屏的固定分页 H5）或上报前不能只因未知页数就锁死翻页：
+  // 下一页照常发 page+1 由讲台桥接实际翻页，能回报时再按真实页数/总页数约束。
+  const h5Blind = pagedKind === 'html' && total === null;
   // PPT 按讲台同一规则跳过隐藏页；其它类型逐页加减。deck 未就绪时按钮置灰。
   const previousPage = pagedKind === 'ppt'
     ? (pptDeck ? stepVisiblePage(pptDeck, currentPage, 'previous') : null)
     : currentPage > 1 ? currentPage - 1 : null;
   const nextPage = pagedKind === 'ppt'
     ? (pptDeck ? stepVisiblePage(pptDeck, currentPage, 'next') : null)
+    : h5Blind ? currentPage + 1
     : total !== null && currentPage < total ? currentPage + 1 : null;
+  const canJump = total !== null || pagedKind === 'html';
   const [pageDraft, setPageDraft] = useState<string | null>(null);
   const pageDone = useRef(false);
 
@@ -177,7 +183,7 @@ export function AdminCourseStrip({
   }, [currentPage, activeCourseId]);
 
   function startPageEdit() {
-    if (disabled || total === null) return;
+    if (disabled || !canJump) return;
     pageDone.current = false;
     setPageDraft(String(currentPage));
   }
@@ -214,9 +220,9 @@ export function AdminCourseStrip({
             <Button disabled={disabled || previousPage === null}
               onClick={() => { if (previousPage !== null) onCoursePage(previousPage); }}>上一页</Button>
             {pageDraft === null ? (
-              <button type="button" className="console-page" disabled={disabled || total === null}
+              <button type="button" className="console-page" disabled={disabled || !canJump}
                 aria-label={`第 ${currentPage} 页，共 ${total ?? '未知'} 页，点击跳页`}
-                title={total === null ? '正在读取页数' : '点击输入页码'}
+                title={total === null && !canJump ? '正在读取页数' : '点击输入页码'}
                 onClick={startPageEdit}>
                 <span className="console-page-current">{currentPage}</span>
                 <span className="console-page-total">/ {total ?? '…'}</span>

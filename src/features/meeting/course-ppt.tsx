@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { Presentation } from '@web-ppt/core';
+import { groupSteps, type Presentation } from '@web-ppt/core';
 import type { Viewer } from '@web-ppt/viewer-core';
 import { Button } from '../../components/ui/controls.tsx';
 import type { CoursePageState } from '../../contracts/meeting.ts';
 import { usePageGestures } from './page-gestures.ts';
 import { acquirePptDeck, peekPptDeck } from './ppt-deck-cache.ts';
+import { animationGroupDuration } from './ppt-animations.ts';
 import { firstVisibleSlide, resolveSlideIndex } from './ppt-pages.ts';
 
 type Playback = { page: number; count: number; previous: boolean; next: boolean };
+
+function wait(ms: number) {
+  return new Promise<void>(resolve => window.setTimeout(resolve, ms));
+}
 
 function playbackFrom(presentation: Presentation, index: number, firstPage = index): Playback {
   let nextPage = index + 1;
@@ -44,6 +49,24 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
   // 放映失败时保留真实原因，避免一句「无法放映」掩盖解析/读取/构造哪一步出错。
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // 外部翻页（控台/监看跟随）后自动播放目标页动画；新一轮翻页、本地接管或卸载都会作废上一轮。
+  const autoPlayToken = useRef(0);
+
+  const startAutoPlay = useCallback((viewer: Viewer, presentation: Presentation, slideIndex: number, delayMs: number) => {
+    const token = autoPlayToken.current + 1;
+    autoPlayToken.current = token;
+    const groups = groupSteps(presentation.slides[slideIndex]?.animations);
+    if (!groups.length) return;
+    void (async () => {
+      await wait(delayMs);
+      for (const group of groups) {
+        if (token !== autoPlayToken.current || viewer !== player.current) return;
+        if (!viewer.hasPendingAnimation) return;
+        viewer.next();
+        await wait(animationGroupDuration(group) + 80);
+      }
+    })();
+  }, []);
 
   useLayoutEffect(() => {
     const container = viewport.current;
@@ -77,7 +100,9 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
         const director = directorRef.current;
         const start = director ? resolveSlideIndex(presentation, director.page) : firstPage;
         const instance = new WebPptViewer(container, presentation, {
-          index: start, skipHidden: true, animate: canLocal, autoAdvance: canLocal,
+          // 切换与元素动画在讲台和控台监看都保留：讲台本地点击逐批播动画，
+          // 监看/控台受控翻页由下面的自动播放按批次呈现动画与切换效果。
+          index: start, skipHidden: true, animate: true, autoAdvance: canLocal,
           media: canLocal ? 'player' : 'badge',
         });
         viewer = instance;
@@ -91,6 +116,9 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
             previous: animationDone > 0 || base.previous, next: hasPendingAnimation || base.next });
         }
         unsubscribe = instance.state.subscribe(updatePlayback);
+        // 只读镜像首次出现即呈现完整页面（不把入场元素藏在未播放状态）；
+        // 之后每次受控翻页再播放切换与动画。
+        if (!canLocal) instance.finishAnimations();
         updatePlayback();
       } catch (cause) {
         // 组件卸载、StrictMode 复挂载或切换预览都会主动取消等待；
@@ -103,6 +131,7 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
     })();
 
     return () => {
+      autoPlayToken.current += 1;
       controller.abort();
       player.current = null;
       presentationRef.current = null;
@@ -116,6 +145,8 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
   const advance = useCallback((direction: 'previous' | 'next') => {
     const viewer = player.current;
     if (!viewer || error) return;
+    // 本地翻页/点击接管后续动画节奏，取消外部翻页触发的自动播放。
+    autoPlayToken.current += 1;
     try {
       if (direction === 'previous') viewer.prev();
       else viewer.next();
@@ -135,13 +166,24 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
     const target = resolveSlideIndex(presentation, directorPage.page);
     appliedDirector.current = directorPage.revision;
     if (viewer.index === target) return;
+    const forward = target > viewer.index;
     try {
-      viewer.goTo(target);
+      if (forward) {
+        viewer.goTo(target, 'forward');
+        // 控台/监看翻到新页：切换效果先在 Viewer 内开始，随后自动按批播放该页动画，
+        // 避免停在「入场元素隐藏、等点击」的中间态（讲台本地点击仍逐批播放）。
+        const delay = (presentation.slides[target]?.transition?.durationMs ?? 0) + 80;
+        startAutoPlay(viewer, presentation, target, delay);
+      } else {
+        // 回退落终态：不播切换、不重播动画，整页内容完整可见。
+        viewer.goTo(target, 'backward');
+        viewer.finishAnimations();
+      }
     } catch (cause) {
       const reason = cause instanceof Error ? cause.message : String(cause);
       console.error('[课件放映] 同步页码失败', { name, reason, cause });
     }
-  }, [directorPage, error, playback, name]);
+  }, [directorPage, error, playback, name, startAutoPlay]);
 
   // 讲台本地翻页后上报共享页码（只报真正变化的页；镜像与编辑画布不上报）。
   useEffect(() => {
