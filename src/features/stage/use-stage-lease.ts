@@ -38,7 +38,8 @@ export function useStageLease() {
     let alive = true;
     let timer = 0;
     const release = () => {
-      try { void postLease('release', clientId.current, true); } catch { /* 忽略释放失败 */ }
+      // 释放失败（含讲台授权已被新配对作废的 401）不应变成未处理的 Promise 拒绝。
+      void postLease('release', clientId.current, true).catch(() => { /* 忽略释放失败 */ });
     };
     async function beat() {
       try {

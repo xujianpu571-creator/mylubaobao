@@ -112,23 +112,32 @@ def run(browser, base, directory, pptx):
     expect(following).to_be_disabled()
 
     # Force a genuine revision conflict after the admin click but before the server receives it.
+    # WorkBuddy 的 course-page 不推进会议主 revision，因此用另一条控台命令（倒计时配置）制造真实冲突；
+    # 同时验证讲台在切课件前并发翻到旧课件第 4 页时，不会把旧页码带到新课件上。
     attempts = []
+    concurrent_page = {}
 
     def concurrent_turn(route):
         command = route.request.post_data_json
-        if command['action'] == 'replace-layout':
+        if command['action'] == 'select-course':
             if not attempts:
                 current = admin.request.get(base + '/api/meetings/current').json()
                 response = stage.request.patch(base + '/api/meetings/' + current['id'] + '/course-page', data={
                     'page': 4, 'assetId': current['layouts']['display']['activeCourseId'],
                     'expectedPageRevision': current['coursePage']['revision']})
                 assert response.ok
+                concurrent_page['page'] = response.json()['coursePage']['page']
+                bumped = admin.request.post(base + '/api/meetings/' + current['id'] + '/commands', data={
+                    'action': 'countdown', 'operation': 'configure', 'durationMs': 600000,
+                    'requestId': 'test-concurrent-bump', 'expectedRevision': current['revision']})
+                assert bumped.ok
             attempts.append(command['expectedRevision'])
         route.continue_()
 
     admin.route('**/commands', concurrent_turn)
     select(pptx)
     check(1)
+    assert concurrent_page.get('page') == 4
     assert len(attempts) == 2 and attempts[1] == attempts[0] + 1
     admin.unroute('**/commands', concurrent_turn)
     expect(previous).to_be_disabled()
