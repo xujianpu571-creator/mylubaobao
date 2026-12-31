@@ -222,7 +222,9 @@ function AdminEditor({ inspectorWidth, onInspectorWidthChange, session, snapshot
   }, [qrEnabled, layoutDisabled, phase, entrySetup.loading, entrySetup.pending,
     entrySetup.publicEntry.pending, entrySetup.activeEntry, entrySetup.cloudMode,
     entrySetup.interfaces?.length, entrySetup.scanError, entrySetup.error, entrySetup.publicEntry.readError])
-  const commandDisabled = lifecyclePending || session.busy || uploading
+  // 主控按钮与输入框只跟「生命周期命令在途」走：会话层的 busy 表示任意命令（切课件、翻页、改排版等）在途，
+  // 若纳入这里，每次切课件都会让「上课」按钮和本场信息输入框短暂 disabled 闪一下（与 layoutDisabled 同口径）。
+  const commandDisabled = lifecyclePending || session.commandPending || uploading
   // 兜底：当前课程停在 ended（旧版本结束态、语音「结束会议」或接口直调）时自动归档并换新课程，
   // 避免刷新/重新进入仍看到上一场。命令在途时先不置标记，等空闲后重试。
   useEffect(() => {
@@ -649,7 +651,7 @@ function AdminEditor({ inspectorWidth, onInspectorWidthChange, session, snapshot
             <p>结束后本场归档到「课堂记录」，并自动新建一堂待上课课程（沿用排版、模块与背景，不继承本场课件）。</p>
             {dialogError && <p className="meeting-hint" role="alert">{dialogError}</p>}
             <div className="meeting-dialog-actions">
-              <Button autoFocus disabled={session.busy || lifecyclePending} onClick={closeActionDialog}>取消</Button>
+              <Button autoFocus disabled={lifecyclePending || session.commandPending} onClick={closeActionDialog}>取消</Button>
               <Button variant="primary" disabled={commandDisabled || !!dialogError} onClick={confirmEnd}>结束课程</Button>
             </div>
           </>
