@@ -20,7 +20,7 @@ export function CourseH5({ url, name, interactive, locked, directorPage, onPage 
   interactive: boolean;
   locked?: boolean;
   directorPage?: CoursePageState;
-  onPage?: (page: number) => void;
+  onPage?: (page: number, count?: number) => void;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const host = useRef<HTMLDivElement>(null);
@@ -33,6 +33,7 @@ export function CourseH5({ url, name, interactive, locked, directorPage, onPage 
   directorRef.current = directorPage;
   const loaded = useRef(false);
   const reportedPage = useRef<number | null>(null);
+  const reportedCount = useRef<number | null>(null);
   const appliedDirector = useRef<number | null>(null);
 
   const post = useCallback((message: H5HostMessage) => {
@@ -54,25 +55,30 @@ export function CourseH5({ url, name, interactive, locked, directorPage, onPage 
     if (loaded.current) post({ source: hostSource, type: 'mode', interactive: canLocal });
   }, [canLocal, post]);
 
-  // 控台共享页码变化：只读镜像与讲台同样按共享页对齐（H5 未提供协议时忽略）。
+  // 控台共享页码变化：只读镜像与讲台同样按共享页对齐（H5 未提供协议/长页时不响应）。
   useEffect(() => {
     if (!directorPage || !loaded.current || appliedDirector.current === directorPage.revision) return;
     appliedDirector.current = directorPage.revision;
+    // 自己上报触发的版本变化不回发 go-page：滚动分屏页正在手滚时不能被拉回整屏位置。
+    if (reportedPage.current === directorPage.page) return;
     post({ source: hostSource, type: 'go-page', page: directorPage.page });
   }, [directorPage, post]);
 
-  // H5 主动上报页码（协议型）：仅讲台本端翻页时写入共享页码，去重避免回环。
+  // H5 主动上报页码/总屏数（协议型或滚动分屏）：仅讲台本端翻页时写入共享页码，去重避免回环。
   useEffect(() => {
     function handleMessage(event: MessageEvent) {
       const target = frame.current?.contentWindow;
       if (!target || event.source !== target) return;
-      const data = event.data as { source?: unknown; type?: unknown; page?: unknown } | null;
+      const data = event.data as { source?: unknown; type?: unknown; page?: unknown; count?: unknown } | null;
       if (!data || data.source !== childSource || data.type !== 'page') return;
       const page = Number(data.page);
       if (!Number.isSafeInteger(page) || page < 1 || !canLocalRef.current) return;
-      if (reportedPage.current === page) return;
+      const rawCount = Number(data.count);
+      const count = data.count !== undefined && Number.isSafeInteger(rawCount) && rawCount >= page ? rawCount : null;
+      if (reportedPage.current === page && reportedCount.current === count) return;
       reportedPage.current = page;
-      onPageRef.current?.(page);
+      reportedCount.current = count;
+      onPageRef.current?.(page, count ?? undefined);
     }
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);

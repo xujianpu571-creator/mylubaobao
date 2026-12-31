@@ -2750,7 +2750,7 @@ const course = setupCourse({
   canRead: () => pageActive && connection === 'live' && token !== null && location.hash.slice(1) === invite,
 });
 const studyCourse = setupStudyCourse({
-  request, refresh, RequestError, uuidPattern,
+  request, refresh, RequestError, uuidPattern, shareQuery: ticketQuery,
 });
 const learner = setupLearner({
   setupSidebar, request, messageId, closeEntry, refresh,

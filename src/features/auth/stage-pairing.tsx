@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Icon } from '../../components/ui/icon.tsx';
 import { EntryShell } from './entry-shell.tsx';
+import { clearStageTabToken, readStageTabToken, saveStageTabToken } from './stage-session-token.ts';
 import './admin-login.css';
 
 const codeLength = 6;
@@ -16,14 +17,17 @@ function readResume() {
 }
 function saveResume(token: string) {
   try { window.localStorage.setItem(resumeKey, token); } catch { /* 存储不可用时退化为 Cookie 会话 */ }
+  saveStageTabToken(token);
 }
 function clearResume() {
   try { window.localStorage.removeItem(resumeKey); } catch { /* 忽略 */ }
 }
 
-/** 退出登录时清掉本机保存的讲台设备令牌，下次进入需重新配对。 */
+/** 退出登录时清掉本机保存的讲台设备令牌，下次进入需重新配对。只由讲台标签页清理，避免控台退出时误清讲台续连。 */
 export function clearSavedStageToken() {
+  if (!readStageTabToken()) return;
   clearResume();
+  clearStageTabToken();
 }
 
 function enterStage(onEntered?: () => void | Promise<void>) {
@@ -66,10 +70,12 @@ export function StagePairing({ notice = '', onBack, onEntered }: {
         body: JSON.stringify({ token }),
       });
       if (response.ok) {
+        saveStageTabToken(token);
         await enterStage(onEntered);
         return;
       }
       clearResume();
+      clearStageTabToken();
     } catch { /* 网络异常保留令牌，下次重试 */ }
     setResuming(false);
   }

@@ -104,6 +104,7 @@ export function StagePairingDialog({ open, onClose, onActiveChange }: {
           </div>
           <p className="small muted">在讲台设备输入上面的 6 位配对码，或直接打开下方链接自动进入：</p>
           <p className="stage-pair-link"><code>{link}</code></p>
+          <p className="small muted">讲台链接请用另一台设备或无痕窗口打开：同一浏览器打开讲台会切换为讲台会话，本标签页的控台登录随之失效，需要重新登录管理员。</p>
           <div className="meeting-dialog-actions stage-pair-actions">
             <Button onClick={() => void copyLink()}>复制讲台链接</Button>
             <Button disabled={busy} onClick={() => void generate()}>换一个码</Button>

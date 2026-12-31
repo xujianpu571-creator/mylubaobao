@@ -8,8 +8,12 @@ export default defineConfig(({ command }) => {
     throw new Error('请通过 npm run dev 启动本地预览：API 内部端口由 dev.js 自动分配。');
   }
   return {
-    build: { rollupOptions: { input: { main: 'index.html', 'participant-ppt': 'src/features/participant/participant-ppt.ts' },
-      output: { entryFileNames: chunk => chunk.name === 'participant-ppt' ? 'assets/participant-ppt.js' : 'assets/[name]-[hash].js' } } },
+    build: { rollupOptions: { input: {
+      main: 'index.html',
+      'participant-ppt': 'src/features/participant/participant-ppt.ts',
+      'participant-keynote': 'src/features/participant/participant-keynote.tsx',
+    }, output: { entryFileNames: chunk => chunk.name === 'participant-ppt' || chunk.name === 'participant-keynote'
+      ? 'assets/[name].js' : 'assets/[name]-[hash].js' } } },
     server: {
       host: '127.0.0.1',
       strictPort: true,

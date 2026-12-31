@@ -110,6 +110,11 @@ export function preloadPptDeck(url: string, key: string) {
   prune();
 }
 
+/** 等待课件读取与解析完成（不占租约），供只需页数等只读信息的调用方；失败时拒绝。 */
+export function loadPptDeck(url: string, key: string): Promise<Presentation> {
+  return ensureEntry(url, key).promise;
+}
+
 /**
  * 取得课件租约：同一份 Presentation 可在画布与预览间共享，
  * 全部释放后才允许淘汰并释放图片 URL。调用方取消只结束自己的等待，

@@ -124,7 +124,7 @@ test('讲台配对：本机保存设备令牌，再次进入先自动续连，�
   assert.match(pairing, /const resumeKey = 'mylubaobao:stage-resume'/);
   assert.match(pairing, /if \(data\.token\) saveResume\(data\.token\)/, '配对成功保存设备令牌');
   assert.match(pairing, /fetch\('\/api\/stage\/resume'/, '进入配对码页先尝试续连');
-  assert.match(pairing, /if \(response\.ok\) \{\s*await enterStage\(onEntered\)/, '续连成功直接进讲台');
+  assert.match(pairing, /if \(response\.ok\) \{\s*saveStageTabToken\(token\);\s*await enterStage\(onEntered\)/, '续连成功写入标签页令牌并直接进讲台');
   assert.match(pairing, /clearResume\(\)/, '续连失败清除失效令牌');
   assert.match(pairing, /正在恢复讲台会话…/, '续连时提示恢复中而非显示配对码表单');
   assert.match(pairing, /本机配对一次后自动记住/, '配对码页说明跨场次自动记住');

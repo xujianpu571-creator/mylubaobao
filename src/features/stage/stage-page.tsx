@@ -331,10 +331,10 @@ function StageView({ session, snapshot, onLogout, accountName }: {
 
   // 讲台发起翻页：共享页码按 PATCH 顺序逐条上报，避免并发争抢 revision；失败不伪造成功，下次翻页再报。
   const pageSyncQueue = useRef<Promise<void>>(Promise.resolve());
-  const reportCoursePage = useCallback((next: number) => {
+  const reportCoursePage = useCallback((next: number, count?: number) => {
     const meetingId = latest.current.id;
     pageSyncQueue.current = pageSyncQueue.current
-      .then(async () => { await meetingApi.setCoursePage(meetingId, next); })
+      .then(async () => { await meetingApi.setCoursePage(meetingId, next, count); })
       .catch(error => { console.error('[课件翻页] 同步控台失败', error); });
   }, []);
   // 讲台操作音视频播放/暂停/定位：同样按顺序上报共享播放状态，控台与讲台的播放器按快照对齐。

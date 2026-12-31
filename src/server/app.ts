@@ -204,10 +204,21 @@ function sessionFromRequest(request: FastifyRequest, secret: Buffer) {
   return signedSession(sessionCookieValue(request), secret);
 }
 
-function stageTokenFromRequest(request: FastifyRequest) {
+function stageCookieToken(request: FastifyRequest) {
   const cookies = request.headers.cookie?.split(';') ?? [];
   const value = cookies.map(part => part.trim()).find(part => part.startsWith(stageCookieName + '='))?.slice(stageCookieName.length + 1);
   return value || undefined;
+}
+
+/** 讲台标签页显式携带的令牌（sessionStorage，经 X-Stage-Token 头发送）：不依赖共享 Cookie。 */
+function stageHeaderToken(request: FastifyRequest) {
+  const value = request.headers['x-stage-token'];
+  return typeof value === 'string' && value ? value : undefined;
+}
+
+/** 讲台令牌：优先显式请求头，其次 Cookie（独立设备/资源请求）。 */
+function stageTokenFromRequest(request: FastifyRequest) {
+  return stageHeaderToken(request) ?? stageCookieToken(request);
 }
 
 function staffTokenFromRequest(request: FastifyRequest) {
@@ -327,6 +338,7 @@ export function createApp({ databasePath, distDirectory, assetDirectory, wordCon
   const stagePairLimiter = createStagePairLimiter();
   const staffAccounts = openStaffAccounts(db);
   const staffLoginLimiter = createStagePairLimiter();
+  const adminLoginLimiter = createStagePairLimiter();
   // 讲台同一时刻只允许开启一个窗口/设备：讲台页打开时认领租约（后认领者生效）、心跳续约、关闭释放。
   const stageLease: { clientId: string | null } = { clientId: null };
   try {
@@ -1129,6 +1141,16 @@ export function createApp({ databasePath, distDirectory, assetDirectory, wordCon
     }
     // 讲台配对是唯一不需要已有会话的写接口，自带 6 位配对码与失败限流。
     if ((pathname === stagePairPath || pathname === stageResumePath) && request.method === 'POST') return;
+    // 讲台标签页显式携带 X-Stage-Token 时，只按讲台会话鉴权，不受同浏览器管理员 Cookie 影响：
+    // 控台标签页不带该头照常走管理员会话，两个标签页各自有效、互不顶替。
+    const explicitStage = stageHeaderToken(request);
+    if (explicitStage !== undefined) {
+      if (stagePairing.authenticate(explicitStage)) {
+        if (stageAllowedRoute(request.method, pathname)) return;
+        return sendError(reply, 403, 'STAGE_SESSION_ONLY', '讲台会话只能用于讲台放映，请用管理员身份登录。');
+      }
+      return sendError(reply, 401, 'UNAUTHORIZED', '讲台会话已失效，请重新输入配对码。');
+    }
     const secret = currentAuthSecret();
     if (secret?.length && sessionFromRequest(request, secret)) {
       // 采音写接口只属于讲台端：管理员在控台直接启停/收回录音字幕一律拒绝；
@@ -1185,11 +1207,10 @@ export function createApp({ databasePath, distDirectory, assetDirectory, wordCon
     const secure = forwardedHttps(request) ? '; Secure' : '';
     return `${stageCookieName}=; Path=/; HttpOnly; SameSite=Lax${secure}; Max-Age=0`;
   }
-  // 讲台配对/续连清掉管理员与人员账号会话，只留讲台配对会话。
+  // 讲台配对/续连只下发讲台 Cookie，不再清掉管理员与人员账号 Cookie：
+  // 同一浏览器可以同时开控台（管理员会话）与讲台（标签页内 X-Stage-Token）。
   function stageEntryCookies(request: FastifyRequest, token: string) {
-    const cookies = [stageCookie(request, token), clearSessionCookie(request)];
-    if (localAccounts) cookies.push(clearStaffCookie(request));
-    return cookies;
+    return [stageCookie(request, token)];
   }
   function staffCookie(request: FastifyRequest, token: string) {
     const secure = forwardedHttps(request) ? '; Secure' : '';
@@ -1246,8 +1267,16 @@ export function createApp({ databasePath, distDirectory, assetDirectory, wordCon
           .header('Cache-Control', 'no-store').send({ ok: true });
       }
       const password = body?.password;
+      const source = request.ip || 'unknown';
+      if (!adminLoginLimiter.check(source)) {
+        return sendError(reply, 429, 'LOGIN_RATE_LIMITED', '尝试次数过多，请稍后再试。');
+      }
       const ok = adminAuth ? adminAuth.verify(password) : false;
-      if (!ok) return sendError(reply, 401, 'UNAUTHORIZED', adminAuth ? '管理员密码不正确。' : '访问口令不正确。');
+      if (!ok) {
+        adminLoginLimiter.fail(source);
+        return sendError(reply, 401, 'UNAUTHORIZED', adminAuth ? '管理员密码不正确。' : '访问口令不正确。');
+      }
+      adminLoginLimiter.clear(source);
       // 管理员一个身份只允许一个端登录：每次登录轮换会话密钥，旧设备的 Cookie 立即失效。
       try { adminAuth?.rotateSession(); }
       catch { return sendError(reply, 401, 'UNAUTHORIZED', '管理员密码尚未设置。'); }
@@ -1258,12 +1287,24 @@ export function createApp({ databasePath, distDirectory, assetDirectory, wordCon
       return reply.header('Set-Cookie', cookies).send({ ok: true });
     });
     app.post(logoutPath, (request, reply) => {
+      // 讲台标签页退出：只撤销这台讲台的设备授权并清讲台 Cookie，不影响同浏览器的控台管理员会话。
+      const explicitStage = stageHeaderToken(request);
+      if (explicitStage !== undefined) {
+        stagePairing.revokeDevice(explicitStage);
+        return reply.header('Set-Cookie', [clearStageCookie(request)]).send({ ok: true });
+      }
+      const secret = currentAuthSecret();
+      const adminSession = !!secret?.length && sessionFromRequest(request, secret);
+      // 管理员退出即吊销本机全部管理员会话（轮换会话密钥，旧 Cookie 立即失效）。
+      if (adminSession) {
+        try { adminAuth?.rotateSession(); } catch { /* 未初始化时无需吊销 */ }
+      }
       if (localAccounts) {
         const token = staffTokenFromRequest(request);
         if (token) staffAccounts.logout(token);
       }
-      // 讲台退出登录：撤销本机设备授权并清掉讲台 Cookie，本机不再记住这台讲台。
-      stagePairing.revokeDevice(stageTokenFromRequest(request));
+      // 独立讲台设备退出登录：撤销本机设备授权并清掉讲台 Cookie。管理员同浏览器退出时不动另一标签页的讲台设备。
+      if (!adminSession) stagePairing.revokeDevice(stageCookieToken(request));
       const cookies = [clearSessionCookie(request), clearStageCookie(request)];
       if (localAccounts) cookies.push(clearStaffCookie(request));
       return reply.header('Set-Cookie', cookies).send({ ok: true });
@@ -1305,12 +1346,19 @@ export function createApp({ databasePath, distDirectory, assetDirectory, wordCon
 
   app.get(sessionPath, (request, reply) => {
     const secret = currentAuthSecret();
-    const adminSession = !!secret?.length && sessionFromRequest(request, secret);
-    const staff = !adminSession && localAccounts ? staffAccounts.authenticate(staffTokenFromRequest(request)) : null;
-    const stageOnly = authActive && !adminSession && !staff && !!stagePairing.authenticate(stageTokenFromRequest(request));
+    const explicitStage = stageHeaderToken(request);
+    const stageHeaderValid = !!explicitStage && !!stagePairing.authenticate(explicitStage);
+    // 无效的讲台标签页令牌一律按未登录处理，不能回落到同浏览器里的管理员 Cookie（否则讲台页会变成管理员）。
+    const stageHeaderRejected = authActive && explicitStage !== undefined && !stageHeaderValid;
+    const adminSession = !stageHeaderRejected && !stageHeaderValid && !!secret?.length && sessionFromRequest(request, secret);
+    const staff = !stageHeaderRejected && !stageHeaderValid && !adminSession && localAccounts
+      ? staffAccounts.authenticate(staffTokenFromRequest(request)) : null;
+    // 讲台会话：显式标签页令牌优先，其次独立设备的讲台 Cookie（Cookie 只在没有管理员/人员会话时生效）。
+    const stageOnly = authActive && !stageHeaderRejected && !adminSession && !staff &&
+      (stageHeaderValid || !!stagePairing.authenticate(stageCookieToken(request)));
     // 带旧 Cookie 但会话已失效：说明被同身份的新登录顶下线（或账号被停用/改密），前端给出对应提示。
     const staleCookie = authActive && !adminSession && !staff && !stageOnly && (
-      !!sessionCookieValue(request) || !!staffTokenFromRequest(request) || !!stageTokenFromRequest(request));
+      stageHeaderRejected || !!sessionCookieValue(request) || !!staffTokenFromRequest(request) || !!stageTokenFromRequest(request));
     return reply.header('Cache-Control', 'no-store').send({
       authenticated: authActive ? (adminSession || !!staff || stageOnly) : true,
       initialized: authActive ? (adminAuth?.initialized() ?? true) : true,

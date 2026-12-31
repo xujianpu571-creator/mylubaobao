@@ -1,7 +1,7 @@
 import { extname } from 'node:path';
 import { crc32 } from 'node:zlib';
 import type { Asset, AssetKind } from '../../../contracts/assets.ts';
-import { isOoxml, isLegacyOffice } from './office-formats.ts';
+import { isOoxml, isLegacyOffice, zipEntries } from './office-formats.ts';
 
 function isPng(bytes: Buffer) {
   if (bytes.length < 45 || bytes.readBigUInt64BE(0) !== 0x89504e470d0a1a0an) return false;
@@ -227,7 +227,17 @@ function isHtml(bytes: Buffer) {
   }
 }
 
-type Format = { kind: AssetKind; mime: string; check: (bytes: Buffer) => boolean };
+// Keynote（.key）是 ZIP 包：新版包内为 Index/*.iwa（iWork 压缩 protobuf）与 Metadata/*.plist，
+// 旧版 index.apxl 没有 .iwa，会被这里拒绝（解析器只支持新版包）。
+function isKeynote(bytes: Buffer) {
+  const entries = zipEntries(bytes);
+  if (!entries) return false;
+  const names = [...entries.keys()];
+  return names.some(name => /^Index\/[^/]+\.iwa$/.test(name))
+    && names.some(name => name.startsWith('Metadata/'));
+}
+
+type Format = { kind: AssetKind; mime: string; aliases?: string[]; check: (bytes: Buffer) => boolean };
 const jpeg: Format = { kind: 'image', mime: 'image/jpeg', check: isJpeg };
 const formats: Record<string, Format> = {
   '.png': { kind: 'image', mime: 'image/png', check: isPng },
@@ -247,6 +257,12 @@ const formats: Record<string, Format> = {
   '.docx': { kind: 'word', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', check: (bytes) => isOoxml(bytes, 'word') },
   '.ppt': { kind: 'ppt', mime: 'application/vnd.ms-powerpoint', check: (bytes) => isLegacyOffice(bytes, 'ppt') },
   '.doc': { kind: 'word', mime: 'application/msword', check: (bytes) => isLegacyOffice(bytes, 'word') },
+  '.key': {
+    kind: 'keynote', mime: 'application/vnd.apple.keynote',
+    // 不同浏览器/系统给 .key 的 MIME 不一致，统一按包内结构校验，这里只放行已知别名。
+    aliases: ['application/x-iwork-keynote-sffkey', 'application/zip', 'application/x-zip-compressed'],
+    check: isKeynote,
+  },
 };
 
 export function wordFormat(asset: Asset) {
@@ -281,7 +297,8 @@ export function validateAsset(
   const format = Object.hasOwn(formats, extension) ? formats[extension] : undefined;
   if (!format) return { status: 415, error: '暂不支持此文件格式。' };
   const mime = typeof mimeHeader === 'string' ? mimeHeader.trim().toLowerCase() : mimeHeader;
-  if (mime !== undefined && mime !== '' && mime !== 'application/octet-stream' && mime !== format.mime) {
+  if (mime !== undefined && mime !== '' && mime !== 'application/octet-stream' && mime !== format.mime
+    && !(typeof mime === 'string' && format.aliases?.includes(mime))) {
     return { status: 415, error: '文件类型与扩展名不一致。' };
   }
   if (!format.check(bytes)) return { status: 415, error: '文件内容与扩展名不一致，或文件已损坏。' };

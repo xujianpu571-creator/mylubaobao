@@ -321,6 +321,42 @@ test('讲台翻页上报接口：仅接受 { page }，按当前 revision 复用 
   assert.equal(afterEnd.statusCode, 409);
 });
 
+test('讲台翻页上报可附带总屏数 count：仅讲台上报写入，控台命令保留既有总页数', async t => {
+  const db = new DatabaseSync(':memory:');
+  const app = Fastify();
+  t.after(async () => {
+    await app.close();
+    db.close();
+  });
+  registerMeetingRoutes(app, createMeetingStore(db, () => false), createMeetingArchiveService(createAssetStore(db, undefined)));
+  let current = (await app.inject('/api/meetings/current')).json<MeetingSnapshot>();
+  const url = '/api/meetings/' + current.id + '/course-page';
+  const patch = (payload: unknown) => app.inject({ method: 'PATCH', url, payload: payload as object });
+
+  const first = await patch({ page: 2, count: 9 });
+  assert.equal(first.statusCode, 200, first.body);
+  assert.deepEqual(first.json().coursePage, { page: 2, revision: 1, count: 9 });
+  // 只报页码：保留已上报的总屏数，不递增 revision。
+  const pageOnly = await patch({ page: 3 });
+  assert.equal(pageOnly.statusCode, 200, pageOnly.body);
+  assert.deepEqual(pageOnly.json().coursePage, { page: 3, revision: 2, count: 9 });
+  // 窗口尺寸变化导致总屏数变化：即使页码不变也递增 revision（讲台/控台据此重排）。
+  const resized = await patch({ page: 3, count: 11 });
+  assert.equal(resized.statusCode, 200, resized.body);
+  assert.deepEqual(resized.json().coursePage, { page: 3, revision: 3, count: 11 });
+  for (const payload of [{ page: 2, count: 0 }, { page: 2, count: -1 }, { page: 2, count: 1.5 },
+    { page: 2, count: '9' }, { page: 2, count: null }, { page: 2, count: 100_001 }]) {
+    const response = await patch(payload);
+    assert.equal(response.statusCode, 400, JSON.stringify(payload));
+  }
+  // 控台发 course-page 命令只带 page：保留讲台上报的 count。
+  current = resized.json();
+  const command = await app.inject({ method: 'POST', url: '/api/meetings/' + current.id + '/commands',
+    payload: { requestId: 'page-1', expectedRevision: current.revision, action: 'course-page', page: 5 } });
+  assert.equal(command.statusCode, 200, command.body);
+  assert.deepEqual(command.json().coursePage, { page: 5, revision: 4, count: 11 });
+});
+
 test('讲台播控上报接口：仅接受 { assetId, playing, positionMs }，按当前课件校验', async t => {
   const db = new DatabaseSync(':memory:');
   const app = Fastify();

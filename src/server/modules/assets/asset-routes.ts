@@ -6,7 +6,8 @@ import { maxAssetBytes, type Asset } from '../../../contracts/assets.ts';
 import { PdfPreviewError } from '../../adapters/pdf/pdf-preview.ts';
 import { WordPreviewError } from '../../adapters/word/word-preview.ts';
 import { byteRange } from '../../byte-range.ts';
-import { injectH5Bridge } from './h5-bridge.ts';
+import { htmlCoursePolicy, injectH5Bridge } from './h5-bridge.ts';
+import { KeynoteParseError, keynoteResource, loadKeynoteDeck, peekKeynoteDeck } from './keynote-deck.ts';
 import { validateAsset, wordFormat } from './asset-formats.ts';
 import type { createAssetStore } from './asset-store.ts';
 import { createUploadSessions, UploadSessionError, uploadChunkBytes } from './asset-upload-sessions.ts';
@@ -15,12 +16,6 @@ import { createPreviewCache, type PreviewPage } from './preview-cache.ts';
 function sendError(reply: FastifyReply, status: number, code: string, message: string) {
   return reply.code(status).send({ code, message, retryable: status >= 500, requestId: reply.request.id });
 }
-
-// H5 课件是用户上传的页面，靠 sandbox 把它压进不透明源：
-// 即使有人在地址栏直接打开，脚本也拿不到本站 cookie / localStorage，也调不到本站接口。
-// 只放开内联脚本样式与 data/blob 资源，不放开任何网络请求（单文件 H5 不需要）。
-const htmlCoursePolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob:; " +
-  "style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:";
 
 type AssetStore = ReturnType<typeof createAssetStore>;
 export type RenderPage = (file: FileHandle, page: number, signal: AbortSignal, aspect?: number) => Promise<PreviewPage>;
@@ -208,7 +203,7 @@ export function registerAssetRoutes(app: FastifyInstance, store: AssetStore,
         return sendError(reply, 416, 'ASSET_RANGE_UNAVAILABLE', '请求的文件范围不可读取。');
       }
 
-      const officeFile = asset.kind === 'ppt' || asset.kind === 'word';
+      const officeFile = asset.kind === 'ppt' || asset.kind === 'word' || asset.kind === 'keynote';
       const fileName = encodeURIComponent(asset.name).replace(/['()*]/g, (char) => '%' + char.charCodeAt(0).toString(16));
       // H5 舞台桥接视图：只在显式请求时注入翻页桥接脚本，并禁用长缓存（桥接脚本版本可随服务端更新）。
       if (asset.kind === 'html' && request.query.h5bridge === '1' && request.method === 'GET') {
@@ -237,5 +232,49 @@ export function registerAssetRoutes(app: FastifyInstance, store: AssetStore,
       }
       return reply.send(file.createReadStream(partial));
     },
+  });
+
+  // Keynote 课件：服务端解析为纯 JSON deck，媒体资源按需单独下发。
+  // 浏览器端不做 protobuf 解析（参与者页严格 CSP 不允许 eval），只渲染 JSON。
+  async function readKeynote(id: string) {
+    const asset = store.getMetadata(id);
+    if (!asset?.available || asset.kind !== 'keynote') return undefined;
+    const cached = peekKeynoteDeck(id, asset.checksum);
+    if (cached) return { asset, deck: cached };
+    const content = await store.openContent(id);
+    if (!content || content.asset.kind !== 'keynote') return undefined;
+    try {
+      const bytes = await content.file.readFile();
+      return { asset: content.asset, deck: loadKeynoteDeck(content.asset.id, content.asset.checksum, bytes) };
+    } finally { await content.file.close(); }
+  }
+  const keynoteFailure = (reply: FastifyReply, error: unknown) => {
+    if (error instanceof KeynoteParseError) return sendError(reply, 422, 'KEYNOTE_PARSE_FAILED', 'Keynote 文件无法解析。');
+    throw error;
+  };
+
+  app.get<{ Params: { id: string }; Querystring: { v?: string } }>('/api/assets/:id/keynote', async (request, reply) => {
+    let result;
+    try { result = await readKeynote(request.params.id); } catch (error) { return keynoteFailure(reply, error); }
+    if (!result) return sendError(reply, 404, 'ASSET_UNAVAILABLE', 'Keynote 课件不存在或不可读取。');
+    const immutable = typeof request.query.v === 'string' && request.query.v === result.asset.checksum;
+    return reply.type('application/json; charset=utf-8')
+      .header('Cache-Control', immutable ? 'public, max-age=31536000, immutable' : 'no-store')
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('X-Keynote-Slides', String(result.deck.slideCount))
+      .send(result.deck.json);
+  });
+
+  app.get<{ Params: { id: string; resourceId: string } }>('/api/assets/:id/keynote-resource/:resourceId', async (request, reply) => {
+    const { id, resourceId } = request.params;
+    let result;
+    try { result = await readKeynote(id); } catch (error) { return keynoteFailure(reply, error); }
+    if (!result) return sendError(reply, 404, 'ASSET_UNAVAILABLE', 'Keynote 课件不存在或不可读取。');
+    const resource = keynoteResource(result.asset.id, result.asset.checksum, resourceId);
+    if (!resource) return sendError(reply, 404, 'ASSET_UNAVAILABLE', '课件资源不存在。');
+    return reply.type(resource.mime)
+      .header('Cache-Control', 'public, max-age=31536000, immutable')
+      .header('X-Content-Type-Options', 'nosniff')
+      .send(resource.bytes);
   });
 }

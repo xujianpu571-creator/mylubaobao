@@ -486,6 +486,33 @@ test('控台画面预设与课件页码：切换生效、退场复位，换课�
   assert.deepEqual(exited.coursePage, { page: 1, revision: 0 });
 });
 
+test('H5 滚动分屏总页数：随页码上报写入，控台翻页保留，切课件复位，旧快照非法值清理', (t) => {
+  const courseId = randomUUID();
+  const { db, store } = open(t, id => id === courseId);
+  const draft = store.getCurrent();
+  assert.deepEqual(draft.coursePage, { page: 1, revision: 0 });
+  const paged = apply(store, draft, { action: 'course-page', page: 2, count: 9 });
+  assert.deepEqual(paged.coursePage, { page: 2, revision: 1, count: 9 });
+  // 只改页码：沿用已上报的总屏数，不算变化。
+  const moved = apply(store, paged, { action: 'course-page', page: 3 });
+  assert.deepEqual(moved.coursePage, { page: 3, revision: 2, count: 9 });
+  // 仅总屏数变化（讲台窗口尺寸变化）：也要递增 revision，让讲台/控台重新对齐。
+  const resized = apply(store, moved, { action: 'course-page', page: 3, count: 11 });
+  assert.deepEqual(resized.coursePage, { page: 3, revision: 3, count: 11 });
+  const same = apply(store, resized, { action: 'course-page', page: 3, count: 11 });
+  assert.deepEqual(same.coursePage, { page: 3, revision: 3, count: 11 }, '页码与总屏数都相同不递增版本');
+  // 切换课件（activeCourseId 变化）页码复位并清掉旧的总屏数。
+  const layout = structuredClone(same.layouts.display);
+  layout.courseQueue = [courseId];
+  layout.activeCourseId = courseId;
+  const switched = apply(store, same, { action: 'replace-layout', surface: 'display', layout });
+  assert.deepEqual(switched.coursePage, { page: 1, revision: 4 });
+  // 旧快照 / 脏数据里的非法 count 读取时剔除，其余字段保留。
+  const dirty = JSON.stringify({ ...draft, coursePage: { page: 2, revision: 5, count: 0 } });
+  db.prepare('UPDATE meetings SET state = ? WHERE id = ?').run(dirty, draft.id);
+  assert.deepEqual(store.getCurrent().coursePage, { page: 2, revision: 5 });
+});
+
 test('课件共享播放：播放/暂停/定位按快照广播，课间冻结续播，切课件与结束复位', (t) => {
   const courseId = randomUUID();
   const otherId = randomUUID();
@@ -744,4 +771,49 @@ test('legacy snapshots without break fields default to a ten minute break and dr
   assert.equal(loaded.countdown.breakDurationMs, 600_000);
   assert.equal(loaded.countdown.breakRemainingMs, 600_000);
   assert.equal(loaded.countdown.breakDeadlineAt, null);
+});
+
+test('高频翻页与播控不推进会议主 revision，原子切课件只改当前课件并复位页码/播放', (t) => {
+  const courseId = randomUUID();
+  const otherId = randomUUID();
+  const { store } = open(t, id => id === courseId || id === otherId);
+  const state = apply(store, store.getCurrent(), { action: 'start' });
+  const baseRevision = state.revision;
+  const paged = apply(store, state, { action: 'course-page', page: 4 });
+  assert.equal(paged.revision, baseRevision, '翻页不推进主 revision');
+  assert.equal(paged.coursePage.page, 4);
+
+  // 原子切课件：只补队列、设为当前并打开课件模块，页码复位、共享播放对齐到新课件。
+  const selected = apply(store, paged, { action: 'select-course', assetId: courseId });
+  assert.equal(selected.revision, baseRevision + 1);
+  assert.equal(selected.layouts.display.activeCourseId, courseId);
+  assert.ok(selected.layouts.display.courseQueue.includes(courseId));
+  assert.equal(selected.layouts.display.nodes.find(node => node.id === 'course')!.enabled, true);
+  assert.deepEqual(selected.coursePage, { page: 1, revision: paged.coursePage.revision + 1 });
+  assert.equal(selected.coursePlayback.assetId, courseId);
+  assert.equal(selected.coursePlayback.playing, false);
+
+  // 播放上报同样不推进主 revision，且不因翻页产生的旧 revision 被拒。
+  const playing = apply(store, selected, { action: 'course-playback', assetId: courseId, playing: true, positionMs: 800 });
+  assert.equal(playing.revision, selected.revision);
+  assert.equal(playing.coursePlayback.playing, true);
+  assert.equal(playing.coursePlayback.revision, selected.coursePlayback.revision + 1);
+
+  // 再用旧版本发真正的写命令才会 409。
+  assert.throws(() => apply(store, state, { action: 'select-course', assetId: otherId }), { code: 'REVISION_CONFLICT' });
+
+  const paged2 = apply(store, playing, { action: 'course-page', page: 3 });
+  const switched = apply(store, paged2, { action: 'select-course', assetId: otherId });
+  assert.equal(switched.layouts.display.activeCourseId, otherId);
+  assert.deepEqual(switched.layouts.display.courseQueue, [courseId, otherId]);
+  assert.deepEqual(switched.coursePage, { page: 1, revision: paged2.coursePage.revision + 1 });
+  assert.equal(switched.coursePlayback.assetId, otherId);
+  assert.equal(switched.coursePlayback.playing, false);
+  assert.equal(switched.coursePlayback.revision, paged2.coursePlayback.revision + 1);
+
+  // 重复选当前课件不改页码与播放；不存在的课件被拒。
+  const again = apply(store, switched, { action: 'select-course', assetId: otherId });
+  assert.deepEqual(again.coursePage, switched.coursePage);
+  assert.equal(again.coursePlayback.revision, switched.coursePlayback.revision);
+  assert.throws(() => apply(store, again, { action: 'select-course', assetId: randomUUID() }), { code: 'MISSING_ASSET' });
 });

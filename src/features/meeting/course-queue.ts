@@ -6,7 +6,7 @@ type CourseSelection = { status: 'selected'; asset: Asset } | { status: 'empty' 
 
 // Word 现在有渲染兜底（本机 LibreOffice 精准转换，缺失时纯 JS 文字分页），
 // 因此和 PDF/PPT 一样可以作为上下一个课件；否则它只能靠手点，翻页笔会跳过它。
-const playableKinds = new Set<Asset['kind']>(['image', 'video', 'audio', 'pdf', 'text', 'ppt', 'word', 'html']);
+const playableKinds = new Set<Asset['kind']>(['image', 'video', 'audio', 'pdf', 'text', 'ppt', 'word', 'html', 'keynote']);
 
 export function pickAdjacentCourse(
   { courseQueue, activeCourseId }: Pick<CanvasLayout, 'courseQueue' | 'activeCourseId'>,

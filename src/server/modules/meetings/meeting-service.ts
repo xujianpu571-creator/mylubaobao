@@ -137,6 +137,9 @@ function parseState(value: string): MeetingState {
   if (!state.coursePage || !Number.isSafeInteger(state.coursePage.page) || state.coursePage.page < 1 ||
       !Number.isSafeInteger(state.coursePage.revision) || state.coursePage.revision < 0) {
     state.coursePage = { page: 1, revision: 0 };
+  } else if (state.coursePage.count !== undefined &&
+      (!Number.isSafeInteger(state.coursePage.count) || state.coursePage.count < 1 || state.coursePage.count > 100_000)) {
+    delete state.coursePage.count;
   }
   // 旧快照没有共享播放状态：回填空状态，首次播放时再写入。
   const playback = state.coursePlayback as Partial<CoursePlaybackState> | undefined;
@@ -220,6 +223,12 @@ function finish(state: MeetingState, now: number): MeetingState {
 function invalidTransition(message: string): never {
   throw new MeetingStoreError(409, 'INVALID_TRANSITION', message);
 }
+
+/**
+ * 高频播控命令只改自身的页码/播放状态，不推进会议主 revision。
+ * 讲台翻页、滚动分屏与播放上报每秒都在发，若每次推进 revision，控台的整份布局写入会不停撞 409。
+ */
+const revisionNeutralActions: ReadonlySet<MeetingCommand['action']> = new Set(['course-page', 'course-playback']);
 
 function requirePhase(state: MeetingState, ...phases: MeetingState['phase'][]) {
   if (!phases.includes(state.phase)) invalidTransition('当前会议状态不支持此操作。');
@@ -484,9 +493,16 @@ export function createMeetingStore(
           invalidTransition('只有课间休息时可以切到课间休息画面。');
         }
         return { ...state, stageScene: command.scene };
-      case 'course-page':
-        return { ...state, coursePage: { page: command.page,
-          revision: state.coursePage.revision + (state.coursePage.page === command.page ? 0 : 1) } };
+      case 'course-page': {
+        // count 只由讲台（H5 滚动分屏）上报；控台的 course-page 命令不带 count，保留既有总页数。
+        const count = command.count === undefined ? state.coursePage.count : command.count;
+        const changed = state.coursePage.page !== command.page || state.coursePage.count !== count;
+        return { ...state, coursePage: {
+          page: command.page,
+          revision: state.coursePage.revision + (changed ? 1 : 0),
+          ...(count === undefined ? {} : { count }),
+        } };
+      }
       case 'course-playback': {
         const activeCourseId = state.layouts.display.activeCourseId;
         if (!activeCourseId || activeCourseId !== command.assetId) {
@@ -511,6 +527,30 @@ export function createMeetingStore(
             resumeOnContinue: false,
             revision: state.coursePlayback.revision + 1,
           },
+        };
+      }
+      case 'select-course': {
+        // 原子切课件：只改当前课件、队列与课件模块开关，不复用整份 replace-layout，避免覆盖同时进行的排版修改。
+        const { display, mobile } = state.layouts;
+        if (!display.courseQueue.includes(command.assetId) && !assetExists(command.assetId, 'course')) {
+          throw new MeetingStoreError(409, 'MISSING_ASSET', '图片或课件资源已缺失，请重新上传或移除引用。');
+        }
+        const courseQueue = display.courseQueue.includes(command.assetId)
+          ? display.courseQueue : [...display.courseQueue, command.assetId];
+        const nextDisplay: CanvasLayout = {
+          ...display,
+          courseQueue,
+          activeCourseId: command.assetId,
+          nodes: display.nodes.map(node => node.id === 'course' ? { ...node, enabled: true } : node),
+        };
+        const courseChanged = display.activeCourseId !== command.assetId;
+        return {
+          ...state,
+          layouts: { display: nextDisplay, mobile },
+          ...(courseChanged ? {
+            coursePage: { page: 1, revision: state.coursePage.revision + 1 },
+            coursePlayback: resetPlayback(state.coursePlayback, command.assetId, time),
+          } : {}),
         };
       }
       case 'remove-course':
@@ -664,7 +704,11 @@ export function createMeetingStore(
             ? ['draft', 'running', 'paused', 'ended'] as const
             : ['draft', 'running', 'paused'] as const;
         requirePhase(current, ...phases);
-        const state = { ...current, countdown: countdownAt(current.countdown, time), revision: current.revision + 1 };
+        const state = {
+          ...current,
+          countdown: countdownAt(current.countdown, time),
+          revision: current.revision + (revisionNeutralActions.has(command.action) ? 0 : 1),
+        };
         const result = changeMeeting(state, command, time);
         if (result.id === id) {
           storeMeeting(result);

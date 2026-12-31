@@ -51,6 +51,10 @@ function text(value: unknown, max: number): value is string {
   return typeof value === 'string' && value.length <= max;
 }
 
+function pageNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= 100_000;
+}
+
 function surface(value: unknown): value is Surface {
   return value === 'display' || value === 'mobile';
 }
@@ -65,6 +69,8 @@ function isMeetingCommand(body: unknown): body is MeetingCommand {
       return allows('topic', 'speaker') && text(body.topic, metadataLength) && text(body.speaker, metadataLength);
     case 'replace-layout':
       return allows('surface', 'layout') && surface(body.surface) && isCanvasLayout(body.layout, body.surface);
+    case 'select-course':
+      return allows('assetId') && id(body.assetId);
     case 'remove-course':
     case 'remove-ppt-course':
       return allows('assetId') && id(body.assetId);
@@ -85,8 +91,8 @@ function isMeetingCommand(body: unknown): body is MeetingCommand {
         body.scene === 'interaction' || body.scene === 'summary' || body.scene === 'work' ||
         body.scene === 'break');
     case 'course-page':
-      return allows('page') && typeof body.page === 'number' && Number.isSafeInteger(body.page) &&
-        body.page >= 1 && body.page <= 100_000;
+      return allows('page', 'count') && pageNumber(body.page) &&
+        (body.count === undefined || pageNumber(body.count));
     case 'course-playback':
       return allows('assetId', 'playing', 'positionMs') && id(body.assetId) && typeof body.playing === 'boolean' &&
         typeof body.positionMs === 'number' && Number.isFinite(body.positionMs) &&
@@ -164,16 +170,19 @@ export function registerMeetingRoutes(app: FastifyInstance, store: Store, archiv
     onArchiveDeleted?.(request.params.id);
     reply.code(204);
   }));
-  // 讲台端翻页上报共享页码：只接受 { page }，以当前 revision 复用 course-page 命令，讲台因此不必持有整份会议命令权限。
+  // 讲台端翻页上报共享页码：接受 { page } 或 { page, count }（H5 滚动分屏附带总屏数），
+  // 以当前 revision 复用 course-page 命令，讲台因此不必持有整份会议命令权限。
   app.patch<MeetingParams>('/api/meetings/:id/course-page', (request, reply) => respond(reply, () => {
     if (!id(request.params.id)) invalid('会议 ID 格式无效。');
     const body = request.body;
-    if (!record(body) || !hasOnly(body, ['page']) || typeof body.page !== 'number' ||
-        !Number.isSafeInteger(body.page) || body.page < 1 || body.page > 100_000) invalid('课件页码无效。');
+    if (!record(body) || !hasOnly(body, ['page', 'count']) || !pageNumber(body.page) ||
+        (body.count !== undefined && !pageNumber(body.count))) invalid('课件页码无效。');
     const current = store.getCurrent();
     if (current.id !== request.params.id) throw new MeetingStoreError(409, 'REVISION_CONFLICT', '会议状态已更新，请刷新后重试。');
     return store.applyCommand(request.params.id, {
-      action: 'course-page', page: body.page, requestId: randomUUID(), expectedRevision: current.revision,
+      action: 'course-page', page: body.page,
+      ...(body.count === undefined ? {} : { count: body.count }),
+      requestId: randomUUID(), expectedRevision: current.revision,
     });
   }));
   // 讲台端音视频播控上报：只接受 { assetId, playing, positionMs }，以当前 revision 复用 course-playback 命令，

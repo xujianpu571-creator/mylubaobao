@@ -5,13 +5,13 @@
  */
 export const maxAssetBytes = 150 * 1024 * 1024;
 
-export type AssetKind = 'image' | 'video' | 'audio' | 'pdf' | 'text' | 'ppt' | 'word' | 'html';
+export type AssetKind = 'image' | 'video' | 'audio' | 'pdf' | 'text' | 'ppt' | 'word' | 'html' | 'keynote';
 export type AssetPurpose = 'course' | 'background';
 
 /** 手机端可共享展示的课件类型（与 contracts/interaction.ts 的 ParticipantCourse.kind 一致）。 */
 export type ParticipantCourseKind = 'image' | 'pdf' | 'word' | 'text' | 'video';
 
-/** 不支持的课件（ppt/audio/html）返回 null，不能回退成 image 造成手机端误展示。 */
+/** 不支持的课件（ppt/audio/html/keynote）返回 null，不能回退成 image 造成手机端误展示。 */
 export function participantCourseKind(kind: AssetKind): ParticipantCourseKind | null {
   return kind === 'image' || kind === 'pdf' || kind === 'word' || kind === 'text' || kind === 'video' ? kind : null;
 }

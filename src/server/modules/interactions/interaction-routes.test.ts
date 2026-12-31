@@ -69,6 +69,7 @@ test('LAN video grants project one current host publisher and revoke stale publi
     const response = await phone('/api/participant/state');
     assert.equal(response.status, 200);
     assert.match(response.headers.get('Content-Security-Policy') ?? '', /(?:^|;)\s*media-src blob:/);
+    assert.match(response.headers.get('Content-Security-Policy') ?? '', /(?:^|;)\s*frame-src 'self'/);
     return response.json();
   };
   const follow = (enabled: boolean) => host('PATCH', base + '/course-follow', { entryVersion: entry.qrVersion, enabled });
@@ -630,6 +631,7 @@ test('the LAN listener gates anonymous questions, isolates admin routes and clos
   const page = await publicGet('/');
   assert.equal(page.status, 200);
   assert.match(page.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/);
+  assert.match(page.headers.get('content-security-policy') ?? '', /script-src 'self' 'wasm-unsafe-eval'/);
   assert.match(await page.text(), /<textarea[^>]*id="question"[^>]*aria-label="提问或分享心得"/);
   for (const path of [
     '/api/settings/preferences', '/api/meetings/current', '/api/students', '/api/conversations',

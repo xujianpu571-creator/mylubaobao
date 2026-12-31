@@ -5,16 +5,33 @@ import { App } from './app.tsx';
 import { AdminLogin, type AdminSession } from '../features/auth/admin-login.tsx';
 import { EntryLoading, IdentityEntry, type EntryIdentity } from '../features/auth/identity-entry.tsx';
 import { StagePairing, queryPairCode } from '../features/auth/stage-pairing.tsx';
+import { clearStageTabToken, readStageTabToken } from '../features/auth/stage-session-token.ts';
 import '../styles/tokens.css';
 import '../styles/app.css';
 
 // 管理接口返回 401 时通知登录闸门重新读取会话；本机与云端共用同一份登录界面。
+// 讲台标签页会把标签页级令牌放进 X-Stage-Token 头，服务端据此只按讲台会话放行；
+// 控台标签页不带该头，仍按管理员 Cookie 鉴权，同浏览器两个标签页互不影响。
 const nativeFetch = window.fetch.bind(window);
 window.fetch = async (input, init) => {
-  const response = await nativeFetch(input, init);
+  let target: RequestInfo | URL = input;
+  let options = init;
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+  const stageToken = readStageTabToken();
+  if (stageToken && url.startsWith('/api/')) {
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    if (!headers.has('X-Stage-Token')) headers.set('X-Stage-Token', stageToken);
+    if (input instanceof Request) target = new Request(input, { headers });
+    else options = { ...init, headers };
+  }
+  const response = await nativeFetch(target, options);
   if (response.status === 401 && url.startsWith('/api/') && !url.startsWith('/api/auth/')) {
     window.dispatchEvent(new Event('admin:unauthorized'));
+  } else if (response.status === 403 && url.startsWith('/api/') && !url.startsWith('/api/auth/')) {
+    // clone 后读取错误码，不消耗调用方自己的响应体。
+    void response.clone().json().then((body: { code?: unknown } | null) => {
+      if (body?.code === 'STAGE_SESSION_ONLY') window.dispatchEvent(new Event('admin:session-replaced'));
+    }).catch(() => undefined);
   }
   return response;
 };
@@ -38,6 +55,8 @@ function Root() {
   const [notice, setNotice] = useState('');
   const hadSession = useRef(false);
   const lastRole = useRef<ReturnType<typeof roleOf>>(null);
+  // 控台写请求收到 403 STAGE_SESSION_ONLY：会话已被同浏览器另一标签页的讲台配对替换。
+  const sessionReplaced = useRef(false);
   // 上次选择的身份：从登录 / 配对 / 学生页返回身份首屏时用于恢复焦点。
   const lastChoice = useRef<EntryIdentity | null>(null);
   const inApp = session?.authenticated === true && entered;
@@ -76,9 +95,22 @@ function Root() {
         const data = await response.json() as AdminSession;
         if (!alive) return;
         if (data.authenticated) {
-          hadSession.current = true;
-          lastRole.current = roleOf(data);
-          setNotice('');
+          const role = roleOf(data);
+          if (sessionReplaced.current && lastRole.current && lastRole.current !== role) {
+            // 同浏览器另一标签页配对讲台：管理员/教务会话被换成讲台会话，回到身份选择并说明原因，
+            // 让用户重新登录管理员，而不是把后续操作都显示成普通失败。
+            sessionReplaced.current = false;
+            hadSession.current = true;
+            lastRole.current = role;
+            setEntered(false);
+            setEntry('choose');
+            setNotice('本浏览器已切换为讲台会话，控台的管理员登录已失效。请重新登录管理员账号，或用另一台设备 / 无痕窗口打开讲台。');
+          } else {
+            sessionReplaced.current = false;
+            hadSession.current = true;
+            lastRole.current = role;
+            setNotice('');
+          }
         } else if (hadSession.current) {
           setEntered(false);
           // 会话被撤销、换码、会议结束或登录失效：回到对应的入口并说明原因。
@@ -102,10 +134,14 @@ function Root() {
       }
     }
     void load();
-    window.addEventListener('admin:unauthorized', load);
+    const onUnauthorized = () => { void load(); };
+    const onReplaced = () => { sessionReplaced.current = true; void load(); };
+    window.addEventListener('admin:unauthorized', onUnauthorized);
+    window.addEventListener('admin:session-replaced', onReplaced);
     return () => {
       alive = false;
-      window.removeEventListener('admin:unauthorized', load);
+      window.removeEventListener('admin:unauthorized', onUnauthorized);
+      window.removeEventListener('admin:session-replaced', onReplaced);
     };
   }, []);
 
@@ -137,7 +173,9 @@ function Root() {
     } catch { return null; }
   }
   // 登录 / 首次设密 / 配对成功后进入对应界面；不整页刷新，避免刷新后又回到身份选择。
+  // 管理员登录成功要清掉本标签页可能残留的讲台令牌，否则会话探测会继续按讲台会话返回。
   const enterAfterLogin = async () => {
+    clearStageTabToken();
     const data = await refreshSession();
     if (data?.authenticated) { setEntry('choose'); setNotice(''); setEntered(true); }
     else window.location.reload();
@@ -151,8 +189,18 @@ function Root() {
   const chooseIdentity = (id: 'staff' | 'speaker' | 'student') => {
     lastChoice.current = id;
     setNotice('');
-    if (id === 'student') { setEntry('student'); return; }
+    if (id === 'student') { clearStageTabToken(); setEntry('student'); return; }
     const role = session.authenticated ? roleOf(session) : null;
+    if (id === 'staff' && readStageTabToken()) {
+      // 这个标签页曾配对过讲台：先清本标签页讲台令牌，再按浏览器里的管理员/人员 Cookie 重新判定身份。
+      clearStageTabToken();
+      void refreshSession().then(data => {
+        const nextRole = data?.authenticated ? roleOf(data) : null;
+        if (nextRole === 'admin' || nextRole === 'staff') { setEntry('choose'); setEntered(true); }
+        else setEntry('admin');
+      });
+      return;
+    }
     if (id === 'staff' && (role === 'admin' || role === 'staff')) { setEntry('choose'); setEntered(true); return; }
     if (id === 'speaker' && role === 'stage') { setEntry('choose'); setEntered(true); return; }
     setEntry(id === 'staff' ? 'admin' : 'stage');

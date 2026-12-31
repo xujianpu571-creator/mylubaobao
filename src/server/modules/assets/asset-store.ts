@@ -39,6 +39,11 @@ export function createAssetStore(db: DatabaseSync, directory: string | undefined
   if (htmlSchema && !htmlSchema.sql.includes("'html'")) {
     db.exec(readFileSync(new URL('../../db/migrations/026-asset-html.sql', import.meta.url), 'utf8'));
   }
+  // Keynote 课件（kind = keynote）同理需要重建表放行，否则上传会在 CHECK 约束上 500。
+  const keynoteSchema = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'assets'").get() as { sql: string } | undefined;
+  if (keynoteSchema && !keynoteSchema.sql.includes("'keynote'")) {
+    db.exec(readFileSync(new URL('../../db/migrations/050-asset-keynote.sql', import.meta.url), 'utf8'));
+  }
   if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'removed_ppt_courses'").get()) {
     db.exec('INSERT OR IGNORE INTO removed_courses (asset_id) SELECT asset_id FROM removed_ppt_courses');
   }

@@ -16,13 +16,14 @@ import { CoursePreview } from './course-panel.tsx';
 import type { VideoFollowScope } from './course-video.tsx';
 import type { CourseMediaCommand } from './course-media-player.tsx';
 import type { PagePreview } from './course-pdf.tsx';
-import { assetContentUrl } from './meeting-api.ts';
+import { assetContentUrl, assetKeynoteDeckUrl } from './meeting-api.ts';
 import { newRect, proportionalRect, snapMoveRect, snapResizeRect, type ResizeHandle, type SnapGuide } from './resize-rect.ts';
 import { BatchStreamText, BreathingCaption } from './streaming-caption.tsx';
 import { CanvasMinutesSpeechButton, MinutesStructuredContent } from './minutes-summary.tsx';
 import { MinutesPhasesBoard } from './minutes-phases-board.tsx';
 import { ClassworkBoard } from './classwork-board.tsx';
 import { preloadPptDeck } from './ppt-deck-cache.ts';
+import { preloadKeynoteDeck } from './keynote-deck-cache.ts';
 import './meeting-canvas.css';
 
 type Gesture = {
@@ -876,6 +877,9 @@ function MeetingCanvasView({ label, meetingId, layout, assets, overrides, dynami
     // 右栏课件面板可能折叠；画布始终预取当前 PPT，切换回预览时直接命中缓存。
     if (course?.kind === 'ppt' && course.available) {
       preloadPptDeck(assetContentUrl(course.id, course.checksum), course.checksum);
+    }
+    if (course?.kind === 'keynote' && course.available) {
+      preloadKeynoteDeck(assetKeynoteDeckUrl(course.id, course.checksum), course.checksum);
     }
   }, [course?.id, course?.checksum, course?.kind, course?.available]);
   const interactive = !onSelect;

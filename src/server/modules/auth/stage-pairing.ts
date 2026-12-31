@@ -60,7 +60,8 @@ export function stageAllowedRoute(method: string, pathname: string): boolean {
   }
   if (method === 'POST') {
     // 讲台单窗口租约：打开讲台页时认领、心跳续约、关闭释放（同一时间只允许一个讲台窗口/设备）。
-    if (pathname === '/api/stage/claim' || pathname === '/api/stage/heartbeat' || pathname === '/api/stage/release') return true;
+    if (pathname === '/api/stage/claim' || pathname === '/api/stage/heartbeat' || pathname === '/api/stage/release' ||
+        pathname === '/api/stage/capture-token') return true;
     return /^\/api\/meetings\/[^/]+\/recording\/(?:start|takeover|heartbeat|stop)$/.test(pathname)
       || /^\/api\/meetings\/[^/]+\/captions\/(?:start|takeover|stop)$/.test(pathname);
   }

@@ -2,9 +2,16 @@
  * H5 课件桥接脚本：注入到 `?h5bridge=1` 下发的单文件 HTML 内（沙箱不透明源、CSP 不变）。
  * 职责：把讲台的翻页键盘 / 四向滑动 / 点击分区转为 H5 内可识别的翻页动作，
  * 并在 H5 主动定义 `window.mylubaobaoCourse = { next, prev, page, count, goToPage }` 时回传页码。
+ * 没有协议的普通长页 H5 按「一屏一页」滚动分屏翻页，并回传当前屏与总屏数（供讲台/控台页码同步）。
  * 设计说明见 docs/plans/2026-12-29-h5-courseware-paging.md。
  */
 export const h5BridgeMarker = 'data-mylubaobao-h5-bridge';
+
+// H5 课件是用户上传的页面，靠 sandbox 把它压进不透明源：
+// 即使有人在地址栏直接打开，脚本也拿不到本站 cookie / localStorage，也调不到本站接口。
+// 只放开内联脚本样式与 data/blob 资源，不放开任何网络请求（单文件 H5 不需要）。
+export const htmlCoursePolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob:; " +
+  "style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:";
 
 const bridgeSource = `(function () {
   'use strict';
@@ -32,15 +39,59 @@ const bridgeSource = `(function () {
   function post(message) {
     try { window.parent.postMessage(message, '*'); } catch (error) {}
   }
+  // —— 无协议的可滚动长页 H5：按「一屏 = 一页」分页，讲台/控台翻页即滚到对应屏 ——
+  function maxScroll() {
+    var doc = document.documentElement;
+    var body = document.body;
+    var height = Math.max(doc ? doc.scrollHeight : 0, body ? body.scrollHeight : 0);
+    return Math.max(0, height - (window.innerHeight || 0));
+  }
+  function pageStep() { return Math.max(1, window.innerHeight || 1); }
+  function pageCount() { return Math.max(1, Math.ceil(maxScroll() / pageStep()) + 1); }
+  function scrollTop() {
+    return window.pageYOffset || (document.documentElement ? document.documentElement.scrollTop : 0) ||
+      (document.body ? document.body.scrollTop : 0) || 0;
+  }
+  function currentPage() {
+    var total = pageCount();
+    if (total <= 1) return 1;
+    var top = scrollTop();
+    if (top >= maxScroll() - 2) return total;
+    return Math.min(total, Math.max(1, Math.round(top / pageStep()) + 1));
+  }
+  // 协议型 H5 仍走 mylubaobaoCourse；没有协议但内容超过一屏的普通网页按滚动分屏翻页。
+  function scrollPaged() {
+    if (api()) return false;
+    return maxScroll() > 16;
+  }
+  // 翻页跳屏必须瞬移：页面 CSS 常设 scroll-behavior: smooth，会拦截 auto 滚动导致页码漂移。
+  function jumpTo(top) {
+    var root = document.documentElement;
+    var previous = root ? root.style.scrollBehavior : '';
+    if (root) root.style.scrollBehavior = 'auto';
+    try { window.scrollTo({ top: top, left: 0, behavior: 'instant' }); }
+    catch (error) { try { window.scrollTo(0, top); } catch (error2) {} }
+    if (root) root.style.scrollBehavior = previous;
+  }
+  function scrollToPage(page) {
+    var total = pageCount();
+    var target = Math.min(Math.max(1, Number(page) || 1), total);
+    jumpTo(Math.min((target - 1) * pageStep(), maxScroll()));
+    report();
+  }
   function report() {
     var course = api();
-    if (!course) return;
-    var page = Number(course.page);
-    if (!isFinite(page) || Math.floor(page) !== page || page < 1) return;
-    var message = { source: CHILD, type: 'page', page: page };
-    var count = Number(course.count);
-    if (isFinite(count) && Math.floor(count) === count && count >= page) message.count = count;
-    post(message);
+    if (course) {
+      var page = Number(course.page);
+      if (!isFinite(page) || Math.floor(page) !== page || page < 1) return;
+      var message = { source: CHILD, type: 'page', page: page };
+      var count = Number(course.count);
+      if (isFinite(count) && Math.floor(count) === count && count >= page) message.count = count;
+      post(message);
+      return;
+    }
+    if (!scrollPaged()) return;
+    post({ source: CHILD, type: 'page', page: currentPage(), count: pageCount() });
   }
   function dispatchSynthetic(direction) {
     var key = direction === 'previous' ? 'ArrowLeft' : 'ArrowRight';
@@ -65,6 +116,10 @@ const bridgeSource = `(function () {
   }
   function turn(direction) {
     if (direction !== 'previous' && direction !== 'next') return;
+    if (scrollPaged()) {
+      scrollToPage(currentPage() + (direction === 'next' ? 1 : -1));
+      return;
+    }
     try {
       if (!callApi(api(), direction)) dispatchSynthetic(direction);
     } catch (error) {}
@@ -73,7 +128,10 @@ const bridgeSource = `(function () {
   function goPage(page) {
     if (!isFinite(page) || Math.floor(page) !== page || page < 1) return;
     var course = api();
-    if (!course) return;
+    if (!course) {
+      if (scrollPaged()) scrollToPage(page);
+      return;
+    }
     if (typeof course.goToPage === 'function') {
       try { course.goToPage(page); } catch (error) {}
       setTimeout(report, 0);
@@ -118,6 +176,8 @@ const bridgeSource = `(function () {
     var distance = horizontal ? Math.abs(dx) : Math.abs(dy);
     if (distance < 40) return;
     suppressClickUntil = Date.now() + 350;
+    // 滚动分屏页的滑动交给原生滚动，不再额外翻页，避免一次手势跳两屏。
+    if (scrollPaged()) return;
     turn(horizontal ? (dx < 0 ? 'next' : 'previous') : (dy < 0 ? 'next' : 'previous'));
   }, true);
   window.addEventListener('pointercancel', function () { pointerStart = null; }, true);
@@ -141,6 +201,17 @@ const bridgeSource = `(function () {
     if (data.type === 'turn') { if (active) turn(data.turn); return; }
     if (data.type === 'go-page') { goPage(Number(data.page)); return; }
   });
+  // 滚动分屏页：手滚/触屏滚动、窗口尺寸变化后同步当前屏与总屏数（节流上报）。
+  var scrollReportTimer = 0;
+  function scheduleScrollReport() {
+    if (scrollReportTimer) return;
+    scrollReportTimer = setTimeout(function () {
+      scrollReportTimer = 0;
+      if (scrollPaged()) report();
+    }, 120);
+  }
+  window.addEventListener('scroll', scheduleScrollReport, { passive: true });
+  window.addEventListener('resize', scheduleScrollReport);
   window.addEventListener('load', report);
 })();`;
 

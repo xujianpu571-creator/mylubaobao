@@ -202,7 +202,10 @@ export function protectParticipantReply(reply: FastifyReply, allowSameOriginMedi
   reply.header('Cache-Control', 'no-store').header('X-Content-Type-Options', 'nosniff')
     .header('Referrer-Policy', 'no-referrer')
     // 头像与字体同源：img-src 放行 'self'，其余图片（课件/背景）仍可用 blob:；PPT 内嵌图片为 data:。
-    .header('Content-Security-Policy', `default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' blob: data:; media-src ${mediaSource}; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`);
+    // frame-src 'self' 只放行同源 H5 课件只读镜像 iframe（响应自带 CSP sandbox 压进不透明源）。
+    // script-src 放行 'wasm-unsafe-eval'：Keynote 查看器依赖的 long 库在模块加载时会实例化一段内置 WebAssembly（try/catch 回退纯 JS），
+    // 不放行会在控制台报 CSP 违规（仅允许 wasm 编译，不等于放开 eval）。
+    .header('Content-Security-Policy', `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' blob: data:; frame-src 'self'; media-src ${mediaSource}; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`);
 }
 
 export function participantError(error: unknown, reply: FastifyReply) {

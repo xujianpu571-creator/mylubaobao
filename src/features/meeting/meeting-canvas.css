@@ -558,9 +558,9 @@
 .course-audio-play:disabled:hover { transform: none; }
 .course-audio-play:focus-visible { outline: calc(var(--canvas-control-scale, 1) * 2px) solid var(--blue); outline-offset: calc(var(--canvas-control-scale, 1) * 3px); }
 .course-audio-play .icon { width: calc(var(--canvas-control-scale, 1) * 22px); height: calc(var(--canvas-control-scale, 1) * 22px); }
-.course-ppt { position: relative; }
-.course-ppt-viewport { position: relative; height: 100%; isolation: isolate; }
-.course-ppt > .canvas-module-placeholder { position: absolute; inset: 0; z-index: 1; background: var(--surface); color: var(--t1); opacity: 1; }
+.course-ppt, .course-keynote { position: relative; }
+.course-ppt-viewport, .course-keynote-viewport { position: relative; height: 100%; isolation: isolate; }
+.course-ppt > .canvas-module-placeholder, .course-keynote > .canvas-module-placeholder { position: absolute; inset: 0; z-index: 1; background: var(--surface); color: var(--t1); opacity: 1; }
 .course-ppt-error { display: grid; gap: .35em; justify-items: center; text-align: center; padding: 1em; }
 .course-ppt-error em {
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

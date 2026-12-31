@@ -7,6 +7,7 @@ import { CourseAudio } from './course-audio.tsx';
 import type { CourseMediaCommand } from './course-media-player.tsx';
 import { CoursePages, type PagePreview } from './course-pdf.tsx';
 import { CoursePpt } from './course-ppt.tsx';
+import { CourseKeynote } from './course-keynote.tsx';
 import { CourseH5 } from './course-h5.tsx';
 
 function TextPreview({ url }: { url: string }) {
@@ -60,6 +61,9 @@ export const CoursePreview = memo(function CoursePreview({ asset, id, interactiv
       directorPage={pagePreview?.directorPage} onPage={pagePreview?.onPage} />;
     case 'word': return <CoursePages id={id} name={asset.name} kind="word" {...pagePreview} aspect={aspect} />;
     case 'ppt': return <CoursePpt url={url} cacheKey={asset.checksum} name={asset.name}
+      interactive={interactive} toolbar={pagePreview?.toolbar}
+      locked={pagePreview?.locked} directorPage={pagePreview?.directorPage} onPage={pagePreview?.onPage} />;
+    case 'keynote': return <CourseKeynote id={id} checksum={asset.checksum} name={asset.name}
       interactive={interactive} toolbar={pagePreview?.toolbar}
       locked={pagePreview?.locked} directorPage={pagePreview?.directorPage} onPage={pagePreview?.onPage} />;
   }

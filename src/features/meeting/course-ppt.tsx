@@ -6,23 +6,9 @@ import { Button } from '../../components/ui/controls.tsx';
 import type { CoursePageState } from '../../contracts/meeting.ts';
 import { usePageGestures } from './page-gestures.ts';
 import { acquirePptDeck, peekPptDeck } from './ppt-deck-cache.ts';
+import { firstVisibleSlide, resolveSlideIndex } from './ppt-pages.ts';
 
 type Playback = { page: number; count: number; previous: boolean; next: boolean };
-
-function firstVisibleIndex(presentation: Presentation): number {
-  const index = presentation.slides.findIndex(slide => !slide.hidden);
-  return index < 0 ? 0 : index;
-}
-
-/** 共享页码 → PPT 页下标（隐藏页按最近可见页解析，避免落到隐藏页）。 */
-function pageIndex(presentation: Presentation, page: number): number {
-  const total = presentation.slides.length;
-  const raw = Math.min(total - 1, Math.max(0, Math.trunc(page) - 1));
-  if (!presentation.slides[raw]?.hidden) return raw;
-  for (let index = raw + 1; index < total; index += 1) if (!presentation.slides[index].hidden) return index;
-  for (let index = raw - 1; index >= 0; index -= 1) if (!presentation.slides[index].hidden) return index;
-  return raw;
-}
 
 function playbackFrom(presentation: Presentation, index: number, firstPage = index): Playback {
   let nextPage = index + 1;
@@ -71,7 +57,7 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
 
     const cached = peekPptDeck(url, cacheKey);
     if (cached) {
-      const start = directorRef.current ? pageIndex(cached, directorRef.current.page) : firstVisibleIndex(cached);
+      const start = directorRef.current ? resolveSlideIndex(cached, directorRef.current.page) : firstVisibleSlide(cached);
       setPlayback(playbackFrom(cached, start));
     } else setPlayback(undefined);
 
@@ -86,10 +72,10 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
         }
         const { Viewer: WebPptViewer } = await import('@web-ppt/viewer-core');
         if (signal.aborted) return;
-        const firstPage = firstVisibleIndex(presentation);
+        const firstPage = firstVisibleSlide(presentation);
         if (!presentation.slides.some(slide => !slide.hidden)) throw new Error('PPT 没有可放映的页面');
         const director = directorRef.current;
-        const start = director ? pageIndex(presentation, director.page) : firstPage;
+        const start = director ? resolveSlideIndex(presentation, director.page) : firstPage;
         const instance = new WebPptViewer(container, presentation, {
           index: start, skipHidden: true, animate: canLocal, autoAdvance: canLocal,
           media: canLocal ? 'player' : 'badge',
@@ -146,7 +132,7 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
     const viewer = player.current;
     const presentation = presentationRef.current;
     if (!viewer || !presentation || error) return;
-    const target = pageIndex(presentation, directorPage.page);
+    const target = resolveSlideIndex(presentation, directorPage.page);
     appliedDirector.current = directorPage.revision;
     if (viewer.index === target) return;
     try {

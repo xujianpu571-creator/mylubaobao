@@ -5,6 +5,7 @@ import type { MeetingAction, MeetingCommand, MeetingSnapshot } from '../../contr
 import { meetingApi, meetingErrorText, MeetingRequestError } from './meeting-api.ts';
 import { adaptiveDelay } from './adaptive-poll.ts';
 import { isRealtimeConnected, subscribeRealtime } from './realtime-client.ts';
+import { selectCourse } from './course-queue.ts';
 
 type QueuedAction = {
   meetingId: string;
@@ -12,6 +13,7 @@ type QueuedAction = {
   requestId: string;
   action: MeetingAction;
   command?: MeetingCommand;
+  retried?: boolean;
   onCommitted?: (result: MeetingSnapshot) => void;
   finish: (result: MeetingSnapshot | null) => void;
   reject: (error: MeetingRequestError) => void;
@@ -52,6 +54,21 @@ function showEdit(snapshot: MeetingSnapshot, item: QueuedAction, serverNow: numb
       } : {}),
     };
   }
+  if (action.action === 'select-course') {
+    const layout = selectCourse(snapshot.layouts.display, action.assetId);
+    const courseChanged = snapshot.layouts.display.activeCourseId !== action.assetId;
+    return {
+      ...snapshot,
+      layouts: { ...snapshot.layouts, display: layout },
+      ...(courseChanged ? {
+        coursePage: { ...snapshot.coursePage, page: 1, revision: snapshot.coursePage.revision + 1 },
+        coursePlayback: {
+          assetId: action.assetId, playing: false, positionMs: 0,
+          updatedAt: serverNow, resumeOnContinue: false, revision: snapshot.coursePlayback.revision + 1,
+        },
+      } : {}),
+    };
+  }
   if (action.action === 'set-display-override') {
     const overrides = { ...snapshot.displayOverrides[action.surface] };
     if (action.text === null) delete overrides[action.module];
@@ -60,7 +77,8 @@ function showEdit(snapshot: MeetingSnapshot, item: QueuedAction, serverNow: numb
   }
   if (action.action === 'set-stage-scene') return { ...snapshot, stageScene: action.scene };
   if (action.action === 'course-page' && action.page !== snapshot.coursePage.page) {
-    return { ...snapshot, coursePage: { page: action.page, revision: snapshot.coursePage.revision + 1 } };
+    // 控台翻页保留讲台上报的总页数（H5 滚动分屏），只更新页码与版本。
+    return { ...snapshot, coursePage: { ...snapshot.coursePage, page: action.page, revision: snapshot.coursePage.revision + 1 } };
   }
   if (action.action === 'course-playback') {
     // 必须用当前服务端时间：快照里的 serverTime 是上一次状态变化的时间，空闲越久越陈旧，
@@ -103,9 +121,24 @@ export function useMeetingSession(enabled: boolean) {
   const applySnapshot = useCallback((value: MeetingSnapshot, force = false) => {
     const before = saved.current;
     // 乱序返回的旧快照（如讲台 PATCH 与轮询并发）绝不能把已确认的新状态回退，否则播放/暂停会来回闪。
-    if (before && value.id === before.id && value.revision < before.revision) return;
+    if (before && value.id === before.id) {
+      if (value.revision < before.revision) return;
+      // 翻页与播控不推进会议主 revision，同版本快照里它们仍可能乱序到达：按各自 revision 保留较新的一份。
+      if (value.revision === before.revision) {
+        if (value.coursePage.revision < before.coursePage.revision) value = { ...value, coursePage: before.coursePage };
+        if (value.coursePlayback.revision < before.coursePlayback.revision) {
+          value = { ...value, coursePlayback: before.coursePlayback };
+        }
+      }
+    }
     const previousMinutesSig = minutesViewSignature(before?.dynamicContent.minutes);
     if (force || value.id !== before?.id || value.revision !== before.revision ||
+        value.coursePage.page !== before?.coursePage.page || value.coursePage.revision !== before?.coursePage.revision ||
+        value.coursePage.count !== before?.coursePage.count ||
+        value.coursePlayback.revision !== before?.coursePlayback.revision ||
+        value.coursePlayback.playing !== before?.coursePlayback.playing ||
+        value.coursePlayback.positionMs !== before?.coursePlayback.positionMs ||
+        value.coursePlayback.assetId !== before?.coursePlayback.assetId ||
         dynamicTextIds.some(id => {
           const next = value.dynamicContent[id];
           const previous = before?.dynamicContent[id];
@@ -240,6 +273,24 @@ export function useMeetingSession(enabled: boolean) {
           entry.command ??= { ...entry.action, requestId: entry.requestId, expectedRevision: current.revision };
           result = await meetingApi.command(entry.meetingId, entry.command);
         } catch (error) {
+          // 版本冲突且尚未重试过：先读最新快照再按新版本重发一次，避免讲台翻页/其他端操作导致现场点一下只弹「请刷新重试」。
+          if (!entry.retried && error instanceof MeetingRequestError && error.status === 409 &&
+              error.code === 'REVISION_CONFLICT') {
+            try {
+              const latest = await meetingApi.current();
+              if (latest.id === entry.meetingId) {
+                entry.retried = true;
+                entry.expectedRevision = undefined;
+                entry.command = undefined;
+                saved.current = latest;
+                const offset = latest.serverTime - Date.now();
+                clockOffsetRef.current = offset;
+                setClockOffset(offset);
+                publish();
+                continue;
+              }
+            } catch { /* 读取最新快照失败时按普通业务拒绝处理 */ }
+          }
           const business = error instanceof MeetingRequestError && error.status >= 400 && error.status < 500;
           if (business) {
             // 业务拒绝（字段非法、会议已被更新）：这条命令再试也不会成功，出队并如实报错。

@@ -25,8 +25,8 @@ export type PagePreview = {
   locked?: boolean;
   /** 控台受控页码：讲台跟随它翻页；无同步句柄时镜像用它本地渲染当前页（不会发布）。 */
   directorPage?: CoursePageState;
-  /** 本端作为页码发起端（讲台）：本地翻页成功后上报共享页码，控台监看随之同步。 */
-  onPage?: (page: number) => void;
+  /** 本端作为页码发起端（讲台）：本地翻页成功后上报共享页码，控台监看随之同步；H5 滚动分屏另带总屏数。 */
+  onPage?: (page: number, count?: number) => void;
   /** 课件选框宽高比（Word 按它重排；PDF 忽略）。变化时防抖后再取新图，旧图保留到新图返回。 */
   aspect?: number;
   voice?: { scope: string; microphoneBusy: boolean; isCurrent: () => boolean };

@@ -98,8 +98,8 @@ export interface ParticipantCourse {
 
 /**
  * 学生电脑端左栏镜像的讲台当前课件（displayCourseId + 共享页码）。
- * viewable 表示该课件能否在电脑端只读查看（image/pdf/word/ppt/text 且对应预览器可用）；
- * 视频需讲台发布播放位点、音频与 HTML 不纳入，viewable 为 false 时前端如实提示。
+ * viewable 表示该课件能否在电脑端只读查看（image/pdf/word/ppt/text，以及走沙箱 iframe 的 html；
+ * pdf/word 需对应预览器可用）；视频需讲台发布播放位点、音频不纳入，viewable 为 false 时前端如实提示。
  */
 export interface ParticipantStageCourse {
   id: string;

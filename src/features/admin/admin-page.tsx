@@ -580,6 +580,7 @@ function AdminEditor({ inspectorWidth, onInspectorWidthChange, session, snapshot
           <AdminCourseStrip assets={assets} layout={layout} coursePage={snapshot.coursePage}
             disabled={layoutDisabled} uploading={uploading} uploadPercent={uploadPercent} loadError={assetError}
             onCoursePage={page => void send({ action: 'course-page', page })}
+            onSelectCourse={assetId => void send({ action: 'select-course', assetId })}
             onChangeLayout={changeLayout}
             onUpload={files => void upload(files, 'course')}
             onRemove={showRemoveCourse}

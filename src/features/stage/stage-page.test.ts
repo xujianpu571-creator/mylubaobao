@@ -129,12 +129,21 @@ test('H5 翻页与 PPT 对齐：键盘/手势经桥接进入 iframe，只有 H5 
     assert.ok(h5.includes(key), 'H5 键盘映射 ' + key);
   }
   assert.ok(h5.includes("type: 'turn'") && h5.includes("type: 'go-page'") && h5.includes("type: 'mode'"));
-  assert.ok(h5.includes("data.type !== 'page'") && h5.includes('onPageRef.current?.(page)'), '仅收到 H5 上报才写共享页码');
+  assert.ok(h5.includes("data.type !== 'page'") && h5.includes('onPageRef.current?.(page, count ?? undefined)'), '仅收到 H5 上报才写共享页码');
   assert.equal(h5.includes('page + 1') || h5.includes('page - 1'), false, '不按翻页次数伪造页码');
+  assert.ok(h5.includes('reportedCount') && h5.includes('rawCount >= page'), '滚动分屏总屏数随页码上报');
+  assert.ok(h5.includes('reportedPage.current === directorPage.page'), '自己上报触发的版本变化不回发 go-page，避免打断手滚');
   assert.ok(bridge.includes('data-h5-turn') && bridge.includes('pointerdown') && bridge.includes('pointerup'), '桥接脚本处理滑动/点击排除');
   assert.ok(bridge.includes('width * 0.3') && bridge.includes('suppressClickUntil'), '点击左右 30% 分区并抑制滑动后的 click');
   assert.ok(bridge.includes('mylubaobaoCourse') && bridge.includes('goToPage'), '支持 H5 主动上报协议');
   assert.ok(bridge.includes('data-mylubaobao-h5-bridge'));
+  // 长页 H5 滚动分屏：无协议且可滚动时一屏一页，上报 page+count，滑动交给原生滚动不双跳。
+  assert.ok(bridge.includes('function scrollPaged()') && bridge.includes('function scrollToPage(page)') && bridge.includes('function pageCount()'));
+  assert.ok(bridge.includes('Math.ceil(maxScroll() / pageStep()) + 1') && bridge.includes("type: 'page', page: currentPage(), count: pageCount()"));
+  assert.ok(bridge.includes('scrollPaged()) return;'), '滚动分屏页的滑动不额外翻页');
+  const strip = readFileSync(new URL('../admin/admin-course-strip.tsx', import.meta.url), 'utf8');
+  assert.ok(strip.includes("activeCourse.kind === 'html'") && strip.includes("activeCourse.kind === 'keynote'") && strip.includes('reportedCount'), '控台课件条把 H5 / Keynote 纳入翻页与总页数显示');
+  assert.ok(strip.includes('coursePage.count'), 'H5 / Keynote 总页数取讲台上报的共享 count');
 });
 
 test('讲台引导界面：步骤眉题 + 图标 + 进度条 + 设备状态行 + 快捷键提示 + 返回上一步', () => {

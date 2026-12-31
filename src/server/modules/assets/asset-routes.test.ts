@@ -455,6 +455,38 @@ test('accepts single-file H5 courseware but sandboxes it away from the app origi
   }
 });
 
+test('accepts Keynote (.key) courseware packages and rejects lookalikes', async (t) => {
+  const files = await fixture(t);
+  const { app } = await files.open();
+  t.after(() => app.close());
+
+  // Keynote 新版包 = ZIP 内的 Index/*.iwa（iWork 压缩 protobuf）+ Metadata/*.plist。
+  const keynote = zip({ 'Index/Slide.iwa': 'iwa-stream', 'Metadata/Properties.plist': '<plist/>' });
+  const uploaded = await upload(app, '第一讲.key', keynote);
+  assert.equal(uploaded.statusCode, 201, uploaded.body);
+  assert.equal(uploaded.json().kind, 'keynote');
+  assert.equal(uploaded.json().mime, 'application/vnd.apple.keynote');
+  const sffkey = await upload(app, '第二讲.key', keynote, { mime: 'application/x-iwork-keynote-sffkey' });
+  assert.equal(sffkey.statusCode, 201, sffkey.body);
+
+  const content = await app.inject('/api/assets/' + uploaded.json().id + '/content');
+  assert.equal(content.statusCode, 200);
+  assert.equal(content.headers['content-type'], 'application/vnd.apple.keynote');
+  assert.match(String(content.headers['content-disposition']), /^attachment;/);
+
+  for (const [name, payload, options] of [
+    ['plain.key', zip({ 'file.txt': 'ordinary ZIP' }), {}],
+    ['no-metadata.key', zip({ 'Index/Slide.iwa': 'iwa-stream' }), {}],
+    ['no-index.key', zip({ 'Metadata/Properties.plist': '<plist/>' }), {}],
+    ['not-zip.key', Buffer.from('not a keynote package'), {}],
+    ['page.key', keynote, { mime: 'application/pdf' }],
+    ['page.key', keynote, { purpose: 'background' }],
+  ] as const) {
+    const rejected = await upload(app, name, payload, options);
+    assert.ok(rejected.statusCode >= 400 && rejected.statusCode < 500, name + ': ' + rejected.body);
+  }
+});
+
 test('cleans failed writes and refuses to serve replaced or missing files', async (t) => {
   const files = await fixture(t);
   const { app, db, store } = await files.open();

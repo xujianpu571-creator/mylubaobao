@@ -42,6 +42,8 @@ export const stageSceneLabels: Record<StageScene, string> = {
 export interface CoursePageState {
   page: number;
   revision: number;
+  /** H5 滚动分屏课件上报的总屏数（一屏一页）；其它课件或尚未上报时缺省。 */
+  count?: number;
 }
 /** 当前课件（音频/视频）的共享播放状态：讲台与控台都按它播放/暂停/定位。 */
 export interface CoursePlaybackState {
@@ -90,12 +92,13 @@ export type MeetingAction =
   | { action: MeetingLifecycleAction }
   | { action: 'update-metadata'; topic: string; speaker: string }
   | { action: 'replace-layout'; surface: Surface; layout: CanvasLayout }
+  | { action: 'select-course'; assetId: string }
   | { action: 'remove-course'; assetId: string }
   | { action: 'remove-ppt-course'; assetId: string }
   | { action: 'set-display-override'; surface: Surface; module: DynamicTextId; text: string | null }
   | { action: 'countdown'; operation: CountdownOperation; durationMs?: number; breakDurationMs?: number }
   | { action: 'set-stage-scene'; scene: StageScene }
-  | { action: 'course-page'; page: number }
+  | { action: 'course-page'; page: number; count?: number }
   | { action: 'course-playback'; assetId: string; playing: boolean; positionMs: number };
 
 export type MeetingCommand = MeetingAction & { requestId: string; expectedRevision: number };

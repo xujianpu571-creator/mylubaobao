@@ -236,8 +236,9 @@ export const meetingApi = {
     assetsCache = { at: Date.now(), value };
     return value;
   },
-  setCoursePage: (id: string, page: number) =>
-    request<MeetingSnapshot>('/meetings/' + encodeURIComponent(id) + '/course-page', json({ page }, 'PATCH')),
+  setCoursePage: (id: string, page: number, count?: number) =>
+    request<MeetingSnapshot>('/meetings/' + encodeURIComponent(id) + '/course-page',
+      json(count === undefined ? { page } : { page, count }, 'PATCH')),
   /** 讲台端音视频播控上报：只带当前播放状态，服务端按共享状态广播给控台。 */
   setCoursePlayback: (id: string, playback: { assetId: string; playing: boolean; positionMs: number }) =>
     request<MeetingSnapshot>('/meetings/' + encodeURIComponent(id) + '/course-playback', json(playback, 'PATCH')),
@@ -264,6 +265,11 @@ export const meetingApi = {
 /** version 传资源校验和时走不可变缓存，避免切换课件重复下载同一文件。 */
 export const assetContentUrl = (id: string, version?: string) => '/api/assets/' + encodeURIComponent(id) + '/content'
   + (version ? '?v=' + encodeURIComponent(version) : '');
+// Keynote 课件由服务端解析为纯 JSON deck；媒体资源单独按 id 读取（内容随资产不可变，可长缓存）。
+export const assetKeynoteDeckUrl = (id: string, version?: string) => '/api/assets/' + encodeURIComponent(id) + '/keynote'
+  + (version ? '?v=' + encodeURIComponent(version) : '');
+export const assetKeynoteResourceUrl = (id: string, resourceId: string) =>
+  '/api/assets/' + encodeURIComponent(id) + '/keynote-resource/' + encodeURIComponent(resourceId);
 
 export const meetingErrorText = (error: unknown, fallback: string) =>
   error instanceof MeetingRequestError ? error.message : fallback;
