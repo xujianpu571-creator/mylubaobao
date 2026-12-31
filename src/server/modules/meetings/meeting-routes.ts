@@ -164,14 +164,22 @@ export function registerMeetingRoutes(app: FastifyInstance, store: Store, archiv
     onArchiveDeleted?.(request.params.id);
     reply.code(204);
   }));
-  // 讲台端翻页上报共享页码：只接受 { page }，以当前 revision 复用 course-page 命令，讲台因此不必持有整份会议命令权限。
+  // 讲台翻页只比较课件和页码版本。换课件（包括 A → B → A）后，旧请求不能覆盖新画面。
   app.patch<MeetingParams>('/api/meetings/:id/course-page', (request, reply) => respond(reply, () => {
     if (!id(request.params.id)) invalid('会议 ID 格式无效。');
     const body = request.body;
-    if (!record(body) || !hasOnly(body, ['page']) || typeof body.page !== 'number' ||
-        !Number.isSafeInteger(body.page) || body.page < 1 || body.page > 100_000) invalid('课件页码无效。');
+    if (!record(body) || !hasOnly(body, ['page', 'assetId', 'expectedPageRevision']) ||
+        typeof body.page !== 'number' || !Number.isSafeInteger(body.page) || body.page < 1 || body.page > 100_000 ||
+        (body.assetId !== undefined && !id(body.assetId)) ||
+        (body.expectedPageRevision !== undefined && body.expectedPageRevision !== 0 &&
+          !revision(body.expectedPageRevision))) invalid('课件页码无效。');
     const current = store.getCurrent();
     if (current.id !== request.params.id) throw new MeetingStoreError(409, 'REVISION_CONFLICT', '会议状态已更新，请刷新后重试。');
+    const active = current.layouts.display.activeCourseId;
+    if ((body.assetId ?? null) !== active || (active && body.expectedPageRevision !== current.coursePage.revision)) {
+      throw new MeetingStoreError(409, 'COURSE_CHANGED', '课件或页码已更新。');
+    }
+    if (current.phase !== 'ended' && current.coursePage.page === body.page) return current;
     return store.applyCommand(request.params.id, {
       action: 'course-page', page: body.page, requestId: randomUUID(), expectedRevision: current.revision,
     });

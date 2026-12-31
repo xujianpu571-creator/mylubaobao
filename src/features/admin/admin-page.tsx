@@ -441,12 +441,17 @@ function AdminEditor({ inspectorWidth, onInspectorWidthChange, session, snapshot
   const monitorCoursePage = useMemo(() => ({
     page: snapshot.coursePage.page, revision: snapshot.coursePage.revision,
   }), [snapshot.coursePage.page, snapshot.coursePage.revision])
+  const [h5, setH5] = useState<{ assetId: string; count: number }>()
+  const onH5Count = useCallback((assetId: string, count: number) => {
+    setH5(last => last?.assetId === assetId && last.count === count ? last : { assetId, count })
+  }, [])
   const monitorPagePreview = useMemo(() => ({
+    onH5Count,
     toolbar: null as HTMLDivElement | null,
     locked: true,
     directorPage: monitorCoursePage,
     sync: { syncPending: false, refreshEntry: refreshMonitorEntry },
-  }), [monitorCoursePage, refreshMonitorEntry])
+  }), [monitorCoursePage, refreshMonitorEntry, onH5Count])
   const entryNotice = visiblePhase === 'ended' ? '本课程已结束'
     : phase === 'draft' ? '请先上课' : entryPending ? '更新中…' : ''
   const panel = (
@@ -578,6 +583,7 @@ function AdminEditor({ inspectorWidth, onInspectorWidthChange, session, snapshot
               }} />
           </div>
           <AdminCourseStrip assets={assets} layout={layout} coursePage={snapshot.coursePage}
+            h5Count={h5 && h5.assetId === layout.activeCourseId ? h5.count : undefined}
             disabled={layoutDisabled} uploading={uploading} uploadPercent={uploadPercent} loadError={assetError}
             onCoursePage={page => void send({ action: 'course-page', page })}
             onChangeLayout={changeLayout}

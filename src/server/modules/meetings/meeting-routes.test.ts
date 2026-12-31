@@ -279,7 +279,7 @@ test('export reports a missing archive deleted while captions are settling', asy
   assert.ok(error.requestId);
 });
 
-test('讲台翻页上报接口：仅接受 { page }，按当前 revision 复用 course-page 并校验阶段', async t => {
+test('未选课件时兼容旧的 { page } 上报，按当前 revision 复用 course-page 并校验阶段', async t => {
   const db = new DatabaseSync(':memory:');
   const app = Fastify();
   t.after(async () => {
@@ -319,6 +319,39 @@ test('讲台翻页上报接口：仅接受 { page }，按当前 revision 复用 
   assert.equal(ended.statusCode, 200, ended.body);
   const afterEnd = await patch({ page: 3 });
   assert.equal(afterEnd.statusCode, 409);
+});
+
+test('讲台翻页绑定课件和页码版本，回显不占会议版本，切回同一课件也拒收旧翻页', async t => {
+  const db = new DatabaseSync(':memory:');
+  const app = Fastify();
+  t.after(async () => { await app.close(); db.close(); });
+  registerMeetingRoutes(app, createMeetingStore(db, () => true), createMeetingArchiveService(createAssetStore(db, undefined)));
+  const get = async () => (await app.inject('/api/meetings/current')).json<MeetingSnapshot>();
+  const a = randomUUID(), b = randomUUID();
+  const select = async (activeCourseId: string) => {
+    const current = await get();
+    const layout = { ...current.layouts.display, courseQueue: [a, b], activeCourseId };
+    const result = await app.inject({ method: 'POST', url: '/api/meetings/' + current.id + '/commands',
+      payload: { requestId: randomUUID(), expectedRevision: current.revision, action: 'replace-layout', surface: 'display', layout } });
+    assert.equal(result.statusCode, 200, result.body);
+    return result.json<MeetingSnapshot>();
+  };
+  const first = await select(a);
+  const patch = (payload: object) => app.inject({ method: 'PATCH', url: '/api/meetings/' + first.id + '/course-page', payload });
+  const initial = { assetId: a, expectedPageRevision: first.coursePage.revision, page: 1 };
+  const echo = await patch(initial);
+  assert.equal(echo.statusCode, 200, echo.body);
+  assert.equal(echo.json().revision, first.revision);
+  assert.equal((await patch({ ...initial, expectedPageRevision: -1 })).statusCode, 400);
+  assert.equal((await patch({ ...initial, page: 2 })).statusCode, 200);
+  assert.equal((await patch(initial)).statusCode, 409);
+  const second = await select(b);
+  assert.equal((await patch({ ...initial, expectedPageRevision: second.coursePage.revision, page: 3 })).statusCode, 409);
+  assert.equal((await patch({ page: 3 })).statusCode, 409);
+  const again = await select(a);
+  assert.equal((await patch({ ...initial, page: 3 })).statusCode, 409);
+  assert.deepEqual((await get()).coursePage, again.coursePage);
+  assert.equal(again.coursePage.page, 1);
 });
 
 test('讲台播控上报接口：仅接受 { assetId, playing, positionMs }，按当前课件校验', async t => {
