@@ -8,7 +8,8 @@ import { assetContentUrl } from '../meeting/meeting-api.ts';
 import { loadCoursePage, peekCoursePage } from '../meeting/course-page-cache.ts';
 import { loadPptThumb, loadTextPreview, peekPptThumb, peekTextPreview } from '../meeting/course-thumb-cache.ts';
 import { pickAdjacentCourse, selectCourse, withCourse } from '../meeting/course-queue.ts';
-import { preloadPptDeck } from '../meeting/ppt-deck-cache.ts';
+import { pptPages, resolvePptPage, type PptPages } from '../meeting/course-pagination.ts';
+import { acquirePptDeck, preloadPptDeck } from '../meeting/ppt-deck-cache.ts';
 import { uploadLabel } from '../meeting/upload-progress.ts';
 
 const formatNames: Record<Asset['kind'], string> = {
@@ -26,15 +27,16 @@ type Preview = { status: 'loading' | 'ready' | 'error'; url?: string; pageCount?
 /**
  * 控台导播台：讲台画布下方的课件预览条。
  * 左侧添加课件，横向卡片单选即切到讲台（16:9 缩略图：图片直读、PDF/Word 惰性取首屏、其它类型用图标）；
- * 选中 PDF/Word 时在条头提供翻页与页数跳转。
+ * PDF、Word、PPT 和支持跳页协议的 HTML 在条头提供翻页与页码跳转。
  */
 export function AdminCourseStrip({
-  assets, layout, coursePage, disabled, uploading, uploadPercent, loadError,
+  assets, layout, coursePage, h5Count, disabled, uploading, uploadPercent, loadError,
   onCoursePage, onChangeLayout, onUpload, onRemove, onReload,
 }: {
   assets: Asset[];
   layout: CanvasLayout;
   coursePage: { page: number; revision: number };
+  h5Count?: number;
   disabled: boolean;
   uploading: boolean;
   uploadPercent: number | null;
@@ -53,7 +55,8 @@ export function AdminCourseStrip({
   const unavailable = layout.courseQueue.filter(id => !assets.some(asset => asset.id === id));
   const activeCourseId = layout.activeCourseId;
   const activeCourse = assets.find(asset => asset.id === activeCourseId);
-  const pagedKind = activeCourse?.available && (activeCourse.kind === 'pdf' || activeCourse.kind === 'word')
+  const pagedKind = activeCourse?.available && (activeCourse.kind === 'pdf' || activeCourse.kind === 'word' ||
+      activeCourse.kind === 'ppt' || activeCourse.kind === 'html')
     ? activeCourse.kind : null;
 
   // 只预取当前与相邻课件：切换课件时解析结果已在内存中，重复进出不再重新解析。
@@ -115,7 +118,7 @@ export function AdminCourseStrip({
       const key = asset.id + ':' + asset.checksum;
       const url = assetContentUrl(asset.id, asset.checksum);
       if (asset.kind === 'ppt' && !peekPptThumb(key)) {
-        void loadPptThumb(url, key).then(() => { if (active) setThumbTick(value => value + 1); });
+        void loadPptThumb(url, key, asset.checksum).then(() => { if (active) setThumbTick(value => value + 1); });
       } else if (asset.kind === 'text' && peekTextPreview(key) === undefined) {
         void loadTextPreview(url, key).then(() => { if (active) setThumbTick(value => value + 1); });
       }
@@ -123,10 +126,32 @@ export function AdminCourseStrip({
     return () => { active = false; };
   }, [thumbSignature]);
 
-  const activePreview = activeCourseId && activeCourse ? cachedPreview(activeCourse) : undefined;
-  const total = pagedKind && activePreview?.status === 'ready' ? activePreview.pageCount ?? null : null;
-  const pageError = pagedKind && activePreview?.status === 'error' ? '无法读取课件页数。' : '';
-  const currentPage = coursePage.page;
+  // 与放映和缩略图共用同一份解析结果。只保留页码，切换后不持有旧课件资源。
+  const [ppt, setPpt] = useState<{ url: string; pages: PptPages | null }>();
+  const pptKey = pagedKind === 'ppt' ? activeCourse?.checksum : undefined;
+  const pptUrl = activeCourseId && pptKey ? assetContentUrl(activeCourseId, pptKey) : undefined;
+  useEffect(() => {
+    if (!pptUrl || !pptKey) return;
+    const controller = new AbortController();
+    void acquirePptDeck(pptUrl, pptKey, controller.signal).then(({ presentation, release }) => {
+      const pages = pptPages(presentation.slides);
+      release();
+      if (!controller.signal.aborted) setPpt({ url: pptUrl, pages: pages.visible.length ? pages : null });
+    }, () => {
+      if (!controller.signal.aborted) setPpt({ url: pptUrl, pages: null });
+    });
+    return () => controller.abort();
+  }, [pptUrl, pptKey, pageAttempt]);
+
+  const pages = ppt && ppt.url === pptUrl ? ppt.pages : undefined;
+  const activePreview = activeCourse && (pagedKind === 'pdf' || pagedKind === 'word') ? cachedPreview(activeCourse) : undefined;
+  const total = pagedKind === 'ppt' ? pages?.count ?? null : pagedKind === 'html' ? h5Count ?? null
+    : activePreview?.status === 'ready' ? activePreview.pageCount ?? null : null;
+  const pageError = pages === null || activePreview?.status === 'error' ? '无法读取课件页数。' : '';
+  const currentPage = (pages && resolvePptPage(pages, coursePage.page)) ?? coursePage.page;
+  const index = pages?.visible.indexOf(currentPage) ?? -1;
+  const previous = pages ? pages.visible[index - 1] : currentPage > 1 ? currentPage - 1 : undefined;
+  const next = pages ? pages.visible[index + 1] : total !== null && currentPage < total ? currentPage + 1 : undefined;
   const [pageDraft, setPageDraft] = useState<string | null>(null);
   const pageDone = useRef(false);
 
@@ -146,8 +171,9 @@ export function AdminCourseStrip({
     pageDone.current = true;
     const value = Number(pageDraft);
     setPageDraft(null);
-    if (!Number.isSafeInteger(value) || value < 1 || (total !== null && value > total) || value === currentPage) return;
-    onCoursePage(value);
+    if (disabled || total === null || !Number.isSafeInteger(value) || value < 1 || value > total) return;
+    const target = pages ? resolvePptPage(pages, value) : value;
+    if (target && target !== currentPage) onCoursePage(target);
   }
 
   function submitPage(event: FormEvent) {
@@ -168,9 +194,11 @@ export function AdminCourseStrip({
         <Button icon="plus" disabled={disabled || uploading} onClick={() => input.current?.click()}>
           {uploading ? uploadLabel(uploadPercent, '正在保存文件…') : '添加课件'}
         </Button>
-        {activeCourse && pagedKind && (
+        {pagedKind === 'html' && total === null ? (
+          <span role="status">未获取 HTML 翻页信息，请在讲台操作</span>
+        ) : activeCourse && pagedKind && (
           <div className="console-pager" role="group" aria-label="课件翻页">
-            <Button disabled={disabled || currentPage <= 1} onClick={() => onCoursePage(currentPage - 1)}>上一页</Button>
+            <Button disabled={disabled || !previous} onClick={() => previous && onCoursePage(previous)}>上一页</Button>
             {pageDraft === null ? (
               <button type="button" className="console-page" disabled={disabled || total === null}
                 aria-label={`第 ${currentPage} 页，共 ${total ?? '未知'} 页，点击跳页`}
@@ -194,7 +222,7 @@ export function AdminCourseStrip({
                 <span className="console-page-total">/ {total ?? '…'}</span>
               </form>
             )}
-            <Button disabled={disabled || total === null || currentPage >= total} onClick={() => onCoursePage(currentPage + 1)}>下一页</Button>
+            <Button disabled={disabled || !next} onClick={() => next && onCoursePage(next)}>下一页</Button>
           </div>
         )}
         {pageError && (

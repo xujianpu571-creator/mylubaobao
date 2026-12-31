@@ -27,7 +27,7 @@ export function peekPptThumb(key: string): string | undefined {
   return entry?.state === 'ready' ? entry.url : undefined;
 }
 
-export function loadPptThumb(url: string, key: string): Promise<string | null> {
+export function loadPptThumb(url: string, key: string, deckKey: string): Promise<string | null> {
   const cacheKey = 'ppt:' + key;
   const existing = entries.get(cacheKey);
   if (existing) {
@@ -36,7 +36,7 @@ export function loadPptThumb(url: string, key: string): Promise<string | null> {
   }
   const record: Entry = { promise: undefined as unknown as Promise<string | null>, state: 'pending', used: ++clock };
   record.promise = (async () => {
-    const { presentation, release } = await acquirePptDeck(url, key);
+    const { presentation, release } = await acquirePptDeck(url, deckKey);
     try {
       const slide = presentation.slides.find(item => !item.hidden) ?? presentation.slides[0];
       if (!slide) throw new Error('课件没有可预览的页面');

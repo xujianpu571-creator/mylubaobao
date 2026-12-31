@@ -236,8 +236,9 @@ export const meetingApi = {
     assetsCache = { at: Date.now(), value };
     return value;
   },
-  setCoursePage: (id: string, page: number) =>
-    request<MeetingSnapshot>('/meetings/' + encodeURIComponent(id) + '/course-page', json({ page }, 'PATCH')),
+  setCoursePage: (id: string, assetId: string, page: number, expectedPageRevision: number) =>
+    request<MeetingSnapshot>('/meetings/' + encodeURIComponent(id) + '/course-page',
+      json({ assetId, page, expectedPageRevision }, 'PATCH')),
   /** 讲台端音视频播控上报：只带当前播放状态，服务端按共享状态广播给控台。 */
   setCoursePlayback: (id: string, playback: { assetId: string; playing: boolean; positionMs: number }) =>
     request<MeetingSnapshot>('/meetings/' + encodeURIComponent(id) + '/course-playback', json(playback, 'PATCH')),

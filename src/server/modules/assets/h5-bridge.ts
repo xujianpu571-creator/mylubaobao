@@ -37,7 +37,7 @@ const bridgeSource = `(function () {
     if (!course) return;
     var page = Number(course.page);
     if (!isFinite(page) || Math.floor(page) !== page || page < 1) return;
-    var message = { source: CHILD, type: 'page', page: page };
+    var message = { source: CHILD, type: 'page', page: page, canSeek: typeof course.goToPage === 'function' };
     var count = Number(course.count);
     if (isFinite(count) && Math.floor(count) === count && count >= page) message.count = count;
     post(message);
@@ -137,7 +137,7 @@ const bridgeSource = `(function () {
     if (!event || event.source !== window.parent) return;
     var data = event.data;
     if (!data || typeof data !== 'object' || data.source !== HOST) return;
-    if (data.type === 'mode') { active = data.interactive === true; if (active) report(); return; }
+    if (data.type === 'mode') { active = data.interactive === true; report(); return; }
     if (data.type === 'turn') { if (active) turn(data.turn); return; }
     if (data.type === 'go-page') { goPage(Number(data.page)); return; }
   });

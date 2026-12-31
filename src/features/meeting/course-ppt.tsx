@@ -4,24 +4,14 @@ import type { Presentation } from '@web-ppt/core';
 import type { Viewer } from '@web-ppt/viewer-core';
 import { Button } from '../../components/ui/controls.tsx';
 import type { CoursePageState } from '../../contracts/meeting.ts';
+import { pptPages, resolvePptPage } from './course-pagination.ts';
 import { usePageGestures } from './page-gestures.ts';
 import { acquirePptDeck, peekPptDeck } from './ppt-deck-cache.ts';
 
 type Playback = { page: number; count: number; previous: boolean; next: boolean };
 
-function firstVisibleIndex(presentation: Presentation): number {
-  const index = presentation.slides.findIndex(slide => !slide.hidden);
-  return index < 0 ? 0 : index;
-}
-
-/** 共享页码 → PPT 页下标（隐藏页按最近可见页解析，避免落到隐藏页）。 */
 function pageIndex(presentation: Presentation, page: number): number {
-  const total = presentation.slides.length;
-  const raw = Math.min(total - 1, Math.max(0, Math.trunc(page) - 1));
-  if (!presentation.slides[raw]?.hidden) return raw;
-  for (let index = raw + 1; index < total; index += 1) if (!presentation.slides[index].hidden) return index;
-  for (let index = raw - 1; index >= 0; index -= 1) if (!presentation.slides[index].hidden) return index;
-  return raw;
+  return (resolvePptPage(pptPages(presentation.slides), page) ?? 1) - 1;
 }
 
 function playbackFrom(presentation: Presentation, index: number, firstPage = index): Playback {
@@ -51,7 +41,9 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
   const directorRef = useRef(directorPage);
   directorRef.current = directorPage;
   const appliedDirector = useRef<number | null>(null);
-  const reportedPage = useRef<number | null>(null);
+  const requestedIndex = useRef<number | null>(null);
+  const onPageRef = useRef(onPage);
+  onPageRef.current = onPage;
   // 讲台可本地翻页；控台监看与编辑画布始终只读跟随。
   const canLocal = interactive && !locked && !!onPage;
   const [playback, setPlayback] = useState<Playback>();
@@ -67,11 +59,12 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
     let viewer: Viewer | undefined;
     let unsubscribe: (() => void) | undefined;
     let releaseLease: (() => void) | undefined;
-    reportedPage.current = null;
+    appliedDirector.current = null;
+    requestedIndex.current = null;
 
     const cached = peekPptDeck(url, cacheKey);
     if (cached) {
-      const start = directorRef.current ? pageIndex(cached, directorRef.current.page) : firstVisibleIndex(cached);
+      const start = pageIndex(cached, directorRef.current?.page ?? 1);
       setPlayback(playbackFrom(cached, start));
     } else setPlayback(undefined);
 
@@ -86,7 +79,7 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
         }
         const { Viewer: WebPptViewer } = await import('@web-ppt/viewer-core');
         if (signal.aborted) return;
-        const firstPage = firstVisibleIndex(presentation);
+        const firstPage = pageIndex(presentation, 1);
         if (!presentation.slides.some(slide => !slide.hidden)) throw new Error('PPT 没有可放映的页面');
         const director = directorRef.current;
         const start = director ? pageIndex(presentation, director.page) : firstPage;
@@ -98,8 +91,15 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
         player.current = instance;
         presentationRef.current = presentation;
 
+        // 初始化、动画步骤和控台指令都不回写。只同步讲台真正换片的事件。
+        let lastIndex = start;
         function updatePlayback() {
           const { index, animationDone, hasPendingAnimation } = instance;
+          if (index !== lastIndex) {
+            lastIndex = index;
+            if (canLocal && index !== requestedIndex.current) onPageRef.current?.(index + 1);
+            requestedIndex.current = null;
+          }
           const base = playbackFrom(presentation, index, firstPage);
           setPlayback({ ...base,
             previous: animationDone > 0 || base.previous, next: hasPendingAnimation || base.next });
@@ -150,20 +150,14 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
     appliedDirector.current = directorPage.revision;
     if (viewer.index === target) return;
     try {
+      requestedIndex.current = target;
       viewer.goTo(target);
     } catch (cause) {
+      requestedIndex.current = null;
       const reason = cause instanceof Error ? cause.message : String(cause);
       console.error('[课件放映] 同步页码失败', { name, reason, cause });
     }
   }, [directorPage, error, playback, name]);
-
-  // 讲台本地翻页后上报共享页码（只报真正变化的页；镜像与编辑画布不上报）。
-  useEffect(() => {
-    if (!canLocal || !onPage || !playback || error || !player.current) return;
-    if (reportedPage.current === playback.page) return;
-    reportedPage.current = playback.page;
-    onPage(playback.page);
-  }, [canLocal, error, onPage, playback]);
 
   // 讲台键盘翻页：←/↑/PageUp 上一页，→/↓/PageDown 下一页；左右方向键与方向键上下一并支持。
   useEffect(() => {
@@ -192,7 +186,7 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
   // 投屏端：滑动翻页（含纵向），点击按左右分区决定上一页/下一页。
   const turn = usePageGestures({ enabled: canLocal && !error, onTurn: advance });
 
-  return <div className="course-ppt course-media" role="group" aria-label={name}>
+  return <div className="course-ppt course-media" role="group" aria-label={name} data-page={playback?.page}>
     {/* 容器必须始终参与布局：Viewer 在 display:none / 0 尺寸容器里初始化会拿不到尺寸，
         首次挂载时保持占位尺寸、仅隐藏可视内容，解析完成后再显示，避免白屏与错位。 */}
     <div key={attempt} ref={viewport} className="course-ppt-viewport"
