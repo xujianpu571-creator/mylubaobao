@@ -136,11 +136,14 @@ export function parseStudentSpreadsheet(fileName: string, bytes: Buffer): Studen
     decodedBytes += sheet.columns.reduce((sum, column) => sum + Buffer.byteLength(column.label), 0);
     if (decodedBytes > limits.decodedBytes) throw new SpreadsheetError('表格预览内容超过大小上限。');
     for (const row of sheet.rows) {
-      for (const value of row.values) {
+      // XLSX 空单元格不会写入 values，数组是稀疏的；先补齐成等宽密排再统计字节，
+      // 否则 for...of 会取到 undefined 让 byteLength 抛错（接口变成 500）。
+      const values = Array.from({ length: sheet.columns.length }, (_, column) => row.values[column] ?? '');
+      row.values = values;
+      for (const value of values) {
         decodedBytes += Buffer.byteLength(value);
         if (decodedBytes > limits.decodedBytes) throw new SpreadsheetError('表格预览内容超过大小上限。');
       }
-      row.values = Array.from({ length: sheet.columns.length }, (_, column) => row.values[column] ?? '');
     }
   }
   return sheets;

@@ -99,6 +99,25 @@ test('XLSX keeps sheet order, original coordinates, date and numeric styles, and
   assert.deepEqual(sheets[1].rows, [{ number: 2, values: ['小明\n昵称'] }]);
 });
 
+test('XLSX rows with omitted empty cells still import as dense cells', () => {
+  const cell = (ref: string, text: string) => `<c r="${ref}" t="inlineStr"><is><t>${text}</t></is></c>`;
+  const file = zip({
+    ...parts,
+    'xl/worksheets/a.xml': '<worksheet><sheetData>'
+      + `<row r="1">${cell('A1', '姓名')}${cell('B1', '班级')}${cell('C1', '座号')}</row>`
+      + `<row r="2">${cell('B2', '一班')}${cell('D2', '7')}</row>`
+      + `<row r="3">${cell('A3', '张三')}</row>`
+      + '</sheetData></worksheet>',
+  });
+  const [sheet] = parseStudentSpreadsheet('sparse.xlsx', file);
+  assert.deepEqual(sheet.columns.map(({ label }) => label), ['姓名', '班级', '座号', '列 D']);
+  assert.deepEqual(sheet.rows, [
+    { number: 2, values: ['', '一班', '', '7'] },
+    { number: 3, values: ['张三', '', '', ''] },
+  ]);
+  assert.ok(sheet.rows.every(row => row.values.length === sheet.columns.length && row.values.every(value => typeof value === 'string')));
+});
+
 test('XLSX handles the 1904 calendar and retains exact unformatted numeric text', () => {
   const file = zip({
     ...parts,
