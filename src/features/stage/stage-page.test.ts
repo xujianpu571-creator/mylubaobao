@@ -131,7 +131,7 @@ test('H5 翻页与 PPT 对齐：键盘/手势经桥接进入 iframe，只有 H5 
   assert.ok(h5.includes("type: 'turn'") && h5.includes("type: 'go-page'") && h5.includes("type: 'mode'"));
   assert.ok(h5.includes("data.type !== 'page'") && h5.includes('onPageRef.current?.(page, count ?? undefined)'), '仅收到 H5 上报才写共享页码');
   assert.equal(h5.includes('page + 1') || h5.includes('page - 1'), false, '不按翻页次数伪造页码');
-  assert.ok(h5.includes('reportedCount') && h5.includes('rawCount >= page'), '滚动分屏总屏数随页码上报');
+  assert.ok(h5.includes('reportedCount') && h5.includes('h5Progress'), '滚动分屏总屏数随页码上报并经统一校验');
   assert.ok(h5.includes('reportedPage.current === directorPage.page'), '自己上报触发的版本变化不回发 go-page，避免打断手滚');
   assert.ok(bridge.includes('data-h5-turn') && bridge.includes('pointerdown') && bridge.includes('pointerup'), '桥接脚本处理滑动/点击排除');
   assert.ok(bridge.includes('width * 0.3') && bridge.includes('suppressClickUntil'), '点击左右 30% 分区并抑制滑动后的 click');

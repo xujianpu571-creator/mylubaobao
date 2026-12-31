@@ -170,15 +170,27 @@ export function registerMeetingRoutes(app: FastifyInstance, store: Store, archiv
     onArchiveDeleted?.(request.params.id);
     reply.code(204);
   }));
-  // 讲台端翻页上报共享页码：接受 { page } 或 { page, count }（H5 滚动分屏附带总屏数），
+  // 讲台端翻页上报共享页码：兼容旧的 { page } / { page, count }（未选课件时），
+  // 选定课件后同时校验课件 ID 与页码版本，换课件（包括 A → B → A）后旧请求不能覆盖新画面。
   // 以当前 revision 复用 course-page 命令，讲台因此不必持有整份会议命令权限。
   app.patch<MeetingParams>('/api/meetings/:id/course-page', (request, reply) => respond(reply, () => {
     if (!id(request.params.id)) invalid('会议 ID 格式无效。');
     const body = request.body;
-    if (!record(body) || !hasOnly(body, ['page', 'count']) || !pageNumber(body.page) ||
-        (body.count !== undefined && !pageNumber(body.count))) invalid('课件页码无效。');
+    if (!record(body) || !hasOnly(body, ['page', 'count', 'assetId', 'expectedPageRevision']) ||
+        !pageNumber(body.page) ||
+        (body.count !== undefined && !pageNumber(body.count)) ||
+        (body.assetId !== undefined && !id(body.assetId)) ||
+        (body.expectedPageRevision !== undefined && body.expectedPageRevision !== 0 &&
+          !revision(body.expectedPageRevision))) invalid('课件页码无效。');
     const current = store.getCurrent();
     if (current.id !== request.params.id) throw new MeetingStoreError(409, 'REVISION_CONFLICT', '会议状态已更新，请刷新后重试。');
+    const active = current.layouts.display.activeCourseId;
+    if ((body.assetId ?? null) !== active || (active && body.expectedPageRevision !== current.coursePage.revision)) {
+      throw new MeetingStoreError(409, 'COURSE_CHANGED', '课件或页码已更新。');
+    }
+    // 回显（同页且总屏数未变）不推进页码版本；同页但总屏数变化（如窗口缩放）仍需写入。
+    if (current.phase !== 'ended' && current.coursePage.page === body.page &&
+        (body.count === undefined || body.count === current.coursePage.count)) return current;
     return store.applyCommand(request.params.id, {
       action: 'course-page', page: body.page,
       ...(body.count === undefined ? {} : { count: body.count }),

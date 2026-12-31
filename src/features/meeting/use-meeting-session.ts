@@ -10,6 +10,7 @@ import { selectCourse } from './course-queue.ts';
 type QueuedAction = {
   meetingId: string;
   expectedRevision?: number;
+  targetCourseId?: string | null;
   requestId: string;
   action: MeetingAction;
   command?: MeetingCommand;
@@ -47,6 +48,7 @@ function showEdit(snapshot: MeetingSnapshot, item: QueuedAction, serverNow: numb
       layouts: { ...snapshot.layouts, [action.surface]: action.layout },
       // 切课件与传入新课件：乐观状态同步把共享播放归零到新课件，与服务端一致，避免旧播放态闪到新课件上。
       ...(courseChanged ? {
+        coursePage: { page: 1, revision: snapshot.coursePage.revision + 1 },
         coursePlayback: {
           assetId: action.layout.activeCourseId, playing: false, positionMs: 0,
           updatedAt: serverNow, resumeOnContinue: false, revision: snapshot.coursePlayback.revision + 1,
@@ -61,7 +63,7 @@ function showEdit(snapshot: MeetingSnapshot, item: QueuedAction, serverNow: numb
       ...snapshot,
       layouts: { ...snapshot.layouts, display: layout },
       ...(courseChanged ? {
-        coursePage: { ...snapshot.coursePage, page: 1, revision: snapshot.coursePage.revision + 1 },
+        coursePage: { page: 1, revision: snapshot.coursePage.revision + 1 },
         coursePlayback: {
           assetId: action.assetId, playing: false, positionMs: 0,
           updatedAt: serverNow, resumeOnContinue: false, revision: snapshot.coursePlayback.revision + 1,
@@ -76,7 +78,8 @@ function showEdit(snapshot: MeetingSnapshot, item: QueuedAction, serverNow: numb
     return { ...snapshot, displayOverrides: { ...snapshot.displayOverrides, [action.surface]: overrides } };
   }
   if (action.action === 'set-stage-scene') return { ...snapshot, stageScene: action.scene };
-  if (action.action === 'course-page' && action.page !== snapshot.coursePage.page) {
+  if (action.action === 'course-page' && item.targetCourseId === snapshot.layouts.display.activeCourseId &&
+      action.page !== snapshot.coursePage.page) {
     // 控台翻页保留讲台上报的总页数（H5 滚动分屏），只更新页码与版本。
     return { ...snapshot, coursePage: { ...snapshot.coursePage, page: action.page, revision: snapshot.coursePage.revision + 1 } };
   }
@@ -270,11 +273,30 @@ export function useMeetingSession(enabled: boolean) {
           if (entry.meetingId !== current.id || (!entry.command && entry.expectedRevision !== undefined && entry.expectedRevision !== current.revision)) {
             throw new MeetingRequestError('当前会议已更新，请读取最新会议。', 409, 'REVISION_CONFLICT');
           }
+          if (entry.action.action === 'course-page' && entry.targetCourseId !== current.layouts.display.activeCourseId) {
+            throw new MeetingRequestError('课件已切换，请重新翻页。', 409, 'COURSE_CHANGED');
+          }
           entry.command ??= { ...entry.action, requestId: entry.requestId, expectedRevision: current.revision };
-          result = await meetingApi.command(entry.meetingId, entry.command);
+          try {
+            result = await meetingApi.command(entry.meetingId, entry.command);
+          } catch (error) {
+            // 讲台翻页抢先到达时，仅重试一次切课件。布局或阶段也变了就保留原冲突。
+            const action = entry.action;
+            if (!(error instanceof MeetingRequestError) || error.code !== 'REVISION_CONFLICT' ||
+                entry.expectedRevision !== undefined || action.action !== 'replace-layout' || action.surface !== 'display' ||
+                action.layout.activeCourseId === current.layouts.display.activeCourseId) throw error;
+            const fresh = await meetingApi.current();
+            if (fresh.id !== current.id || fresh.phase !== current.phase || fresh.revision <= current.revision ||
+                fresh.revision - current.revision !== fresh.coursePage.revision - current.coursePage.revision ||
+                JSON.stringify(fresh.layouts.display) !== JSON.stringify(current.layouts.display)) throw error;
+            entry.command = { ...entry.command, expectedRevision: fresh.revision };
+            result = await meetingApi.command(entry.meetingId, entry.command);
+          }
         } catch (error) {
           // 版本冲突且尚未重试过：先读最新快照再按新版本重发一次，避免讲台翻页/其他端操作导致现场点一下只弹「请刷新重试」。
-          if (!entry.retried && error instanceof MeetingRequestError && error.status === 409 &&
+          // replace-layout 上面已做「仅课件页码变化」的定向重试；其余布局/阶段变化不盲目覆盖。
+          if (!entry.retried && entry.action.action !== 'replace-layout' &&
+              error instanceof MeetingRequestError && error.status === 409 &&
               error.code === 'REVISION_CONFLICT') {
             try {
               const latest = await meetingApi.current();
@@ -333,7 +355,9 @@ export function useMeetingSession(enabled: boolean) {
       return Promise.resolve(null);
     }
     return new Promise<MeetingSnapshot | null>((finish, reject) => {
-      queue.current.push({ action, meetingId: current.id, expectedRevision, onCommitted, requestId: crypto.randomUUID(), finish, reject });
+      const targetCourseId = action.action === 'course-page' ? snapshot?.layouts.display.activeCourseId : undefined;
+      queue.current.push({ action, meetingId: current.id, expectedRevision, targetCourseId, onCommitted,
+        requestId: crypto.randomUUID(), finish, reject });
       publish();
       void flush();
     });

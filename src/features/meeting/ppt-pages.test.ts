@@ -38,8 +38,8 @@ test('PPT 页码规则：首尾隐藏页与全隐藏边界不越界', () => {
 test('控台课件条把 PPT 纳入翻页：页数取 deck 解析结果，步进走讲台同一规则', () => {
   const strip = readFileSync(new URL('../admin/admin-course-strip.tsx', import.meta.url), 'utf8');
   assert.ok(strip.includes("activeCourse.kind === 'ppt'"), 'PPT 纳入 pagedKind');
-  assert.ok(strip.includes('stepVisiblePage') && strip.includes('peekPptDeck'), 'PPT 翻页按可见页步进并读取缓存 deck');
-  assert.ok(strip.includes('loadPptDeck'), '未命中时等待 deck 解析完成并触发刷新');
+  assert.ok(strip.includes('pptPages') && strip.includes('resolvePptPage'), 'PPT 翻页复用统一页码 helper 按可见页步进');
+  assert.ok(strip.includes('acquirePptDeck'), '通过租约读取 deck 页数快照，避免解析中被淘汰');
   const ppt = readFileSync(new URL('./course-ppt.tsx', import.meta.url), 'utf8');
   assert.ok(ppt.includes('firstVisibleSlide') && ppt.includes('resolveSlideIndex'), '讲台复用共享页码 helper');
   assert.equal(/function pageIndex\(/.test(ppt), false, '讲台不再保留本地页码规则副本');

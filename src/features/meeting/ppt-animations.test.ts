@@ -25,11 +25,11 @@ test('讲台/控台监看保留 PPT 动画与切换：受控翻页自动按批�
   assert.ok(ppt.includes('autoPlayToken.current += 1'), '本地翻页/卸载会取消外部触发的自动播放');
 });
 
-test('H5 总页数未上报时不锁死翻页：下一页与跳页照常可用，桥接按逻辑页补齐方向键', () => {
+test('HTML 未上报可跳页协议/总页数时不伪造翻页：只提示在讲台操作，桥接保留无协议按逻辑页跳转', () => {
   const strip = readFileSync(new URL('../admin/admin-course-strip.tsx', import.meta.url), 'utf8');
-  assert.ok(strip.includes("const h5Blind = pagedKind === 'html' && total === null"), 'H5 未知总页数单独放行');
-  assert.ok(strip.includes('h5Blind ? currentPage + 1'), 'H5 未知总页数仍可下一页');
-  assert.ok(strip.includes('const canJump = total !== null || pagedKind === \'html\''), 'H5 未知总页数仍可点击跳页');
+  assert.ok(strip.includes("pagedKind === 'html' && total === null") && strip.includes('未获取 HTML 翻页信息，请在讲台操作'),
+    'HTML 未上报翻页信息时只提示、不显示假页码');
+  assert.ok(!strip.includes('h5Blind'), '不再为无协议 HTML 猜测下一页');
   const bridge = readFileSync(new URL('../../server/modules/assets/h5-bridge.ts', import.meta.url), 'utf8');
   assert.ok(bridge.includes('var logicalPage = 1') && bridge.includes('blindDelta'), '无协议固定分页 H5 记住逻辑页并按差值派发方向键');
   assert.ok(bridge.includes('if (!api()) logicalPage ='), '本地翻页同步更新逻辑页');

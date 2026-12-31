@@ -56,7 +56,7 @@ export const CoursePreview = memo(function CoursePreview({ asset, id, interactiv
     case 'text': return <TextPreview key={url} url={url} />;
     // H5 只在无脚本同源权限的沙箱里运行；服务端同时下发 CSP sandbox 兜底。
     // 讲台/控台走带翻页桥接的视图（h5bridge=1），编辑画布上不接指针事件，避免拖拽/缩放被 iframe 吃掉。
-    case 'html': return <CourseH5 key={url} url={url + (url.includes('?') ? '&' : '?') + 'h5bridge=1'}
+    case 'html': return <CourseH5 key={url} assetId={id} onCount={pagePreview?.onH5Count} url={url + (url.includes('?') ? '&' : '?') + 'h5bridge=1'}
       name={asset.name} interactive={interactive} locked={pagePreview?.locked}
       directorPage={pagePreview?.directorPage} onPage={pagePreview?.onPage} />;
     case 'word': return <CoursePages id={id} name={asset.name} kind="word" {...pagePreview} aspect={aspect} />;

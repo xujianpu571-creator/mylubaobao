@@ -42,7 +42,9 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
   const directorRef = useRef(directorPage);
   directorRef.current = directorPage;
   const appliedDirector = useRef<number | null>(null);
-  const reportedPage = useRef<number | null>(null);
+  const requestedIndex = useRef<number | null>(null);
+  const onPageRef = useRef(onPage);
+  onPageRef.current = onPage;
   // 讲台可本地翻页；控台监看与编辑画布始终只读跟随。
   const canLocal = interactive && !locked && !!onPage;
   const [playback, setPlayback] = useState<Playback>();
@@ -76,7 +78,8 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
     let viewer: Viewer | undefined;
     let unsubscribe: (() => void) | undefined;
     let releaseLease: (() => void) | undefined;
-    reportedPage.current = null;
+    appliedDirector.current = null;
+    requestedIndex.current = null;
 
     const cached = peekPptDeck(url, cacheKey);
     if (cached) {
@@ -109,8 +112,15 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
         player.current = instance;
         presentationRef.current = presentation;
 
+        // 初始化、动画步骤和控台指令都不回写。只同步讲台真正换片的事件。
+        let lastIndex = start;
         function updatePlayback() {
           const { index, animationDone, hasPendingAnimation } = instance;
+          if (index !== lastIndex) {
+            lastIndex = index;
+            if (canLocal && index !== requestedIndex.current) onPageRef.current?.(index + 1);
+            requestedIndex.current = null;
+          }
           const base = playbackFrom(presentation, index, firstPage);
           setPlayback({ ...base,
             previous: animationDone > 0 || base.previous, next: hasPendingAnimation || base.next });
@@ -168,6 +178,7 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
     if (viewer.index === target) return;
     const forward = target > viewer.index;
     try {
+      requestedIndex.current = target;
       if (forward) {
         viewer.goTo(target, 'forward');
         // 控台/监看翻到新页：切换效果先在 Viewer 内开始，随后自动按批播放该页动画，
@@ -180,18 +191,11 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
         viewer.finishAnimations();
       }
     } catch (cause) {
+      requestedIndex.current = null;
       const reason = cause instanceof Error ? cause.message : String(cause);
       console.error('[课件放映] 同步页码失败', { name, reason, cause });
     }
   }, [directorPage, error, playback, name, startAutoPlay]);
-
-  // 讲台本地翻页后上报共享页码（只报真正变化的页；镜像与编辑画布不上报）。
-  useEffect(() => {
-    if (!canLocal || !onPage || !playback || error || !player.current) return;
-    if (reportedPage.current === playback.page) return;
-    reportedPage.current = playback.page;
-    onPage(playback.page);
-  }, [canLocal, error, onPage, playback]);
 
   // 讲台键盘翻页：←/↑/PageUp 上一页，→/↓/PageDown 下一页；左右方向键与方向键上下一并支持。
   useEffect(() => {
@@ -220,7 +224,7 @@ export function CoursePpt({ url, cacheKey, name, interactive, toolbar, locked, d
   // 投屏端：滑动翻页（含纵向），点击按左右分区决定上一页/下一页。
   const turn = usePageGestures({ enabled: canLocal && !error, onTurn: advance });
 
-  return <div className="course-ppt course-media" role="group" aria-label={name}>
+  return <div className="course-ppt course-media" role="group" aria-label={name} data-page={playback?.page}>
     {/* 容器必须始终参与布局：Viewer 在 display:none / 0 尺寸容器里初始化会拿不到尺寸，
         首次挂载时保持占位尺寸、仅隐藏可视内容，解析完成后再显示，避免白屏与错位。 */}
     <div key={attempt} ref={viewport} className="course-ppt-viewport"

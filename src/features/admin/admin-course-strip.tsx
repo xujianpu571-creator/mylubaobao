@@ -8,9 +8,9 @@ import { assetContentUrl, assetKeynoteDeckUrl } from '../meeting/meeting-api.ts'
 import { loadCoursePage, peekCoursePage } from '../meeting/course-page-cache.ts';
 import { loadPptThumb, loadTextPreview, peekPptThumb, peekTextPreview } from '../meeting/course-thumb-cache.ts';
 import { pickAdjacentCourse, withCourse } from '../meeting/course-queue.ts';
-import { preloadPptDeck, loadPptDeck, peekPptDeck } from '../meeting/ppt-deck-cache.ts';
+import { pptPages, resolvePptPage, type PptPages } from '../meeting/course-pagination.ts';
+import { acquirePptDeck, preloadPptDeck } from '../meeting/ppt-deck-cache.ts';
 import { preloadKeynoteDeck } from '../meeting/keynote-deck-cache.ts';
-import { stepVisiblePage } from '../meeting/ppt-pages.ts';
 import { uploadLabel } from '../meeting/upload-progress.ts';
 
 const formatNames: Record<Asset['kind'], string> = {
@@ -28,16 +28,17 @@ type Preview = { status: 'loading' | 'ready' | 'error'; url?: string; pageCount?
 /**
  * 控台导播台：讲台画布下方的课件预览条。
  * 左侧添加课件，横向卡片单选即切到讲台（16:9 缩略图：图片直读、PDF/Word 惰性取首屏、其它类型用图标）；
- * 选中 PDF/Word/PPT/H5/Keynote 时在条头提供翻页与页数跳转（PPT 页数取自解析后的 deck 并按讲台同一隐藏页规则步进，H5/Keynote 的总页数来自讲台滚动分屏上报，
- * H5 未上报总页数时仍可下一页与跳页，由讲台翻页结果回报）。
+ * PDF、Word、PPT、Keynote 和支持跳页协议的 HTML 在条头提供翻页与页码跳转。
+ * PPT 页数取解析后的 deck 并按讲台同一隐藏页规则步进；HTML 仅在 H5 上报可跳页与总页数后提供控台翻页。
  */
 export function AdminCourseStrip({
-  assets, layout, coursePage, disabled, uploading, uploadPercent, loadError,
+  assets, layout, coursePage, h5Count, disabled, uploading, uploadPercent, loadError,
   onCoursePage, onSelectCourse, onChangeLayout, onUpload, onRemove, onReload,
 }: {
   assets: Asset[];
   layout: CanvasLayout;
   coursePage: { page: number; revision: number; count?: number };
+  h5Count?: number;
   disabled: boolean;
   uploading: boolean;
   uploadPercent: number | null;
@@ -123,7 +124,7 @@ export function AdminCourseStrip({
       const key = asset.id + ':' + asset.checksum;
       const url = assetContentUrl(asset.id, asset.checksum);
       if (asset.kind === 'ppt' && !peekPptThumb(key)) {
-        void loadPptThumb(url, key).then(() => { if (active) setThumbTick(value => value + 1); });
+        void loadPptThumb(url, key, asset.checksum).then(() => { if (active) setThumbTick(value => value + 1); });
       } else if (asset.kind === 'text' && peekTextPreview(key) === undefined) {
         void loadTextPreview(url, key).then(() => { if (active) setThumbTick(value => value + 1); });
       }
@@ -131,49 +132,38 @@ export function AdminCourseStrip({
     return () => { active = false; };
   }, [thumbSignature]);
 
-  // PPT：总页数与可见页步进取自解析好的 deck（与讲台共用 ppt-deck-cache，预取命中即可同步读取）。
-  const pptUrl = activeCourse && pagedKind === 'ppt' ? assetContentUrl(activeCourse.id, activeCourse.checksum) : '';
-  const pptKey = activeCourse && pagedKind === 'ppt' ? activeCourse.checksum : '';
-  const [pptStatus, setPptStatus] = useState<{ key: string; state: 'loading' | 'ready' | 'error' } | null>(null);
+  // PPT：与放映和缩略图共用同一份解析结果（租约保护解析不被淘汰中止）。
+  // 只保留页码快照，切换课件后不持有旧课件资源；旧请求晚到由 controller.abort() 丢弃。
+  const [ppt, setPpt] = useState<{ url: string; pages: PptPages | null }>();
+  const pptKey = pagedKind === 'ppt' ? activeCourse?.checksum : undefined;
+  const pptUrl = activeCourseId && pptKey ? assetContentUrl(activeCourseId, pptKey) : undefined;
   useEffect(() => {
-    if (!pptUrl) return;
-    if (peekPptDeck(pptUrl, pptKey)) {
-      setPptStatus({ key: pptUrl, state: 'ready' });
-      return;
-    }
-    let active = true;
-    setPptStatus({ key: pptUrl, state: 'loading' });
-    void loadPptDeck(pptUrl, pptKey).then(
-      () => { if (active) setPptStatus({ key: pptUrl, state: 'ready' }); },
-      () => { if (active) setPptStatus({ key: pptUrl, state: 'error' }); },
-    );
-    return () => { active = false; };
+    if (!pptUrl || !pptKey) return;
+    const controller = new AbortController();
+    void acquirePptDeck(pptUrl, pptKey, controller.signal).then(({ presentation, release }) => {
+      const pages = pptPages(presentation.slides);
+      release();
+      if (!controller.signal.aborted) setPpt({ url: pptUrl, pages: pages.visible.length ? pages : null });
+    }, () => {
+      if (!controller.signal.aborted) setPpt({ url: pptUrl, pages: null });
+    });
+    return () => controller.abort();
   }, [pptUrl, pptKey, pageAttempt]);
-  const pptDeck = pptUrl && pptStatus?.key === pptUrl && pptStatus.state === 'ready' ? peekPptDeck(pptUrl, pptKey) : undefined;
 
-  const activePreview = activeCourseId && activeCourse ? cachedPreview(activeCourse) : undefined;
-  // H5 / Keynote 没有服务端页数接口：总页数由讲台随共享页码上报；未上报前显示 n/…。PPT 总页数取 decks slides.length。
+  const pages = ppt && ppt.url === pptUrl ? ppt.pages : undefined;
+  const activePreview = activeCourse && (pagedKind === 'pdf' || pagedKind === 'word') ? cachedPreview(activeCourse) : undefined;
+  // Keynote 没有服务端页数接口：总页数由讲台随共享页码上报（coursePage.count）；未上报前显示 n/…。
   const reportedCount = typeof coursePage.count === 'number' && Number.isSafeInteger(coursePage.count) && coursePage.count >= 1
     ? coursePage.count : null;
-  const total = pagedKind === 'html' || pagedKind === 'keynote' ? reportedCount
-    : pagedKind === 'ppt' ? (pptDeck ? pptDeck.slides.length : null)
-    : pagedKind && activePreview?.status === 'ready' ? activePreview.pageCount ?? null : null;
-  const pageError = pagedKind === 'ppt'
-    ? (pptUrl && pptStatus?.key === pptUrl && pptStatus.state === 'error' ? '无法读取 PPT 页数。' : '')
-    : pagedKind && pagedKind !== 'html' && pagedKind !== 'keynote' && activePreview?.status === 'error' ? '无法读取课件页数。' : '';
-  const currentPage = coursePage.page;
-  // H5 在总页数未上报（无协议且不足一屏的固定分页 H5）或上报前不能只因未知页数就锁死翻页：
-  // 下一页照常发 page+1 由讲台桥接实际翻页，能回报时再按真实页数/总页数约束。
-  const h5Blind = pagedKind === 'html' && total === null;
-  // PPT 按讲台同一规则跳过隐藏页；其它类型逐页加减。deck 未就绪时按钮置灰。
-  const previousPage = pagedKind === 'ppt'
-    ? (pptDeck ? stepVisiblePage(pptDeck, currentPage, 'previous') : null)
-    : currentPage > 1 ? currentPage - 1 : null;
-  const nextPage = pagedKind === 'ppt'
-    ? (pptDeck ? stepVisiblePage(pptDeck, currentPage, 'next') : null)
-    : h5Blind ? currentPage + 1
-    : total !== null && currentPage < total ? currentPage + 1 : null;
-  const canJump = total !== null || pagedKind === 'html';
+  const total = pagedKind === 'ppt' ? pages?.count ?? null
+    : pagedKind === 'html' ? h5Count ?? null
+    : pagedKind === 'keynote' ? reportedCount
+    : activePreview?.status === 'ready' ? activePreview.pageCount ?? null : null;
+  const pageError = pages === null || activePreview?.status === 'error' ? '无法读取课件页数。' : '';
+  const currentPage = (pages && resolvePptPage(pages, coursePage.page)) ?? coursePage.page;
+  const index = pages?.visible.indexOf(currentPage) ?? -1;
+  const previous = pages ? pages.visible[index - 1] : currentPage > 1 ? currentPage - 1 : undefined;
+  const next = pages ? pages.visible[index + 1] : total !== null && currentPage < total ? currentPage + 1 : undefined;
   const [pageDraft, setPageDraft] = useState<string | null>(null);
   const pageDone = useRef(false);
 
@@ -183,7 +173,7 @@ export function AdminCourseStrip({
   }, [currentPage, activeCourseId]);
 
   function startPageEdit() {
-    if (disabled || !canJump) return;
+    if (disabled || total === null) return;
     pageDone.current = false;
     setPageDraft(String(currentPage));
   }
@@ -193,8 +183,9 @@ export function AdminCourseStrip({
     pageDone.current = true;
     const value = Number(pageDraft);
     setPageDraft(null);
-    if (!Number.isSafeInteger(value) || value < 1 || (total !== null && value > total) || value === currentPage) return;
-    onCoursePage(value);
+    if (disabled || total === null || !Number.isSafeInteger(value) || value < 1 || value > total) return;
+    const target = pages ? resolvePptPage(pages, value) : value;
+    if (target && target !== currentPage) onCoursePage(target);
   }
 
   function submitPage(event: FormEvent) {
@@ -215,14 +206,15 @@ export function AdminCourseStrip({
         <Button icon="plus" disabled={disabled || uploading} onClick={() => input.current?.click()}>
           {uploading ? uploadLabel(uploadPercent, '正在保存文件…') : '添加课件'}
         </Button>
-        {activeCourse && pagedKind && (
+        {pagedKind === 'html' && total === null ? (
+          <span role="status">未获取 HTML 翻页信息，请在讲台操作</span>
+        ) : activeCourse && pagedKind && (
           <div className="console-pager" role="group" aria-label="课件翻页">
-            <Button disabled={disabled || previousPage === null}
-              onClick={() => { if (previousPage !== null) onCoursePage(previousPage); }}>上一页</Button>
+            <Button disabled={disabled || !previous} onClick={() => previous && onCoursePage(previous)}>上一页</Button>
             {pageDraft === null ? (
-              <button type="button" className="console-page" disabled={disabled || !canJump}
+              <button type="button" className="console-page" disabled={disabled || total === null}
                 aria-label={`第 ${currentPage} 页，共 ${total ?? '未知'} 页，点击跳页`}
-                title={total === null && !canJump ? '正在读取页数' : '点击输入页码'}
+                title={total === null ? '正在读取页数' : '点击输入页码'}
                 onClick={startPageEdit}>
                 <span className="console-page-current">{currentPage}</span>
                 <span className="console-page-total">/ {total ?? '…'}</span>
@@ -242,8 +234,7 @@ export function AdminCourseStrip({
                 <span className="console-page-total">/ {total ?? '…'}</span>
               </form>
             )}
-            <Button disabled={disabled || nextPage === null}
-              onClick={() => { if (nextPage !== null) onCoursePage(nextPage); }}>下一页</Button>
+            <Button disabled={disabled || !next} onClick={() => next && onCoursePage(next)}>下一页</Button>
           </div>
         )}
         {pageError && (

@@ -36,8 +36,11 @@ async function fixture(t: TestContext) {
     await app.ready();
     return { app, db, store };
   };
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return { root, directory, open };
+  // node:test 按注册顺序执行 after。Windows 必须先释放 SQLite 文件句柄，再清理目录。
+  const cleanup = (close: () => Promise<void>) => t.after(async () => {
+    try { await close(); } finally { await rm(root, { recursive: true, force: true }); }
+  });
+  return { root, directory, open, cleanup };
 }
 
 test('the host PDF preview rasterizes the requested page and keeps the original private route independent', async t => {
@@ -50,7 +53,7 @@ test('the host PDF preview rasterizes the requested page and keeps the original 
     if (page > 2) throw new PdfPreviewError(404, 'PDF_PREVIEW_PAGE_NOT_FOUND', '该 PDF 页码不存在。');
     return { png, pageCount: 2 };
   });
-  t.after(() => app.close());
+  files.cleanup(() => app.close());
   const pdf = await store.save({ name: 'synthetic.pdf', kind: 'pdf', mime: 'application/pdf', purpose: 'course' }, source);
   const url = '/api/assets/' + pdf.id + '/pdf-preview';
   const text = await upload(app, 'plain.txt', Buffer.from('测试'));
@@ -91,7 +94,7 @@ test('the host Word preview accepts only available Word originals and returns th
     assert.deepEqual(await file.readFile(), source);
     return { png, pageCount: 2 };
   });
-  t.after(() => app.close());
+  files.cleanup(() => app.close());
   const uploaded = await upload(app, 'synthetic.DOCX', source);
   assert.equal(uploaded.statusCode, 201, uploaded.body);
   const { id } = uploaded.json();
@@ -146,7 +149,7 @@ test('the Word preview verifies availability after rendering and keeps the share
     }
     return { png, pageCount: 2 };
   });
-  t.after(() => app.close());
+  files.cleanup(() => app.close());
   const data = { name: 'synthetic.docx', kind: 'word',
     mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', purpose: 'course' } as const;
   const first = await store.save(data, wordPackage());
@@ -304,7 +307,7 @@ test('persists original bytes and metadata across reopen, with safe single-range
   await first.app.close();
 
   const second = await files.open();
-  t.after(() => second.app.close());
+  files.cleanup(() => second.app.close());
   assert.equal(second.store.exists(asset.id, 'background'), true);
   assert.equal(second.store.exists(asset.id, 'course'), false);
   const list = await second.app.inject('/api/assets');
@@ -341,7 +344,7 @@ test('persists original bytes and metadata across reopen, with safe single-range
 test('rejects mismatched bytes and MIME, active markup, traversal, and non-image backgrounds', async (t) => {
   const files = await fixture(t);
   const { app, store } = await files.open();
-  t.after(() => app.close());
+  files.cleanup(() => app.close());
 
   for (const [name, payload, options] of [
     ['fake.png', Buffer.from('not an image'), {}],
@@ -387,7 +390,7 @@ test('rejects mismatched bytes and MIME, active markup, traversal, and non-image
 test('H5 bridge view injects the paging bridge only on h5bridge=1 and keeps sandbox policy', async (t) => {
   const files = await fixture(t);
   const { app } = await files.open();
-  t.after(() => app.close());
+  files.cleanup(() => app.close());
 
   const page = Buffer.from('<!doctype html><html><head><title>slides</title></head><body><main>课件</main></body></html>');
   const html = await upload(app, '分页.html', page);
@@ -424,7 +427,7 @@ test('H5 bridge view injects the paging bridge only on h5bridge=1 and keeps sand
 test('accepts single-file H5 courseware but sandboxes it away from the app origin', async (t) => {
   const files = await fixture(t);
   const { app } = await files.open();
-  t.after(() => app.close());
+  files.cleanup(() => app.close());
 
   const page = Buffer.from('<!doctype html><html><head><style>body{margin:0}</style></head>' +
     '<body><script>document.body.dataset.ready="1"</script>课件</body></html>');
@@ -432,6 +435,13 @@ test('accepts single-file H5 courseware but sandboxes it away from the app origi
   assert.equal(html.statusCode, 201, html.body);
   assert.equal(html.json().kind, 'html');
   assert.equal(html.json().mime, 'text/html');
+
+  // 4 KiB 嗅探窗口可能在一个合法 UTF-8 字符的中间截断。
+  const boundary = Buffer.from('<html><body>'.padEnd(4095) + '课件</body></html>');
+  const chinese = await upload(app, '中文.html', boundary);
+  assert.equal(chinese.statusCode, 201, chinese.body);
+  const truncated = await upload(app, 'incomplete.html', boundary.subarray(0, 4096));
+  assert.equal(truncated.statusCode, 415, truncated.body);
 
   const legacy = await upload(app, 'index.htm', Buffer.from('<html lang="zh"><body>H5</body></html>'));
   assert.equal(legacy.statusCode, 201, legacy.body);
@@ -490,7 +500,7 @@ test('accepts Keynote (.key) courseware packages and rejects lookalikes', async 
 test('cleans failed writes and refuses to serve replaced or missing files', async (t) => {
   const files = await fixture(t);
   const { app, db, store } = await files.open();
-  t.after(() => app.close());
+  files.cleanup(() => app.close());
 
   db.exec("CREATE TRIGGER fail_insert BEFORE INSERT ON assets BEGIN SELECT RAISE(ABORT, 'test'); END;");
   const failed = await upload(app, 'image.png', png);
@@ -513,7 +523,7 @@ test('cleans failed writes and refuses to serve replaced or missing files', asyn
 test('accepts a PPTX package and rejects an ordinary ZIP or a mismatched Office package', async (t) => {
   const files = await fixture(t);
   const { app } = await files.open();
-  t.after(() => app.close());
+  files.cleanup(() => app.close());
   const main = 'ppt/presentation.xml';
   const parts = {
     '[Content_Types].xml': '<Types><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/></Types>',
@@ -530,7 +540,7 @@ test('accepts a PPTX package and rejects an ordinary ZIP or a mismatched Office 
 test('accepts real WAV and MP3 audio and rejects mislabeled content', async (t) => {
   const files = await fixture(t);
   const { app } = await files.open();
-  t.after(() => app.close());
+  files.cleanup(() => app.close());
   // WAV: RIFF header + WAVE + data chunk length matching file.
   const data = Buffer.from('audio sample bytes');
   const wav = Buffer.alloc(12 + 8 + data.length);
@@ -556,7 +566,7 @@ test('removing a PPT preserves saved uses and keeps old removal records through 
   const files = await fixture(t);
   const databasePath = join(files.root, 'app.sqlite');
   let app = createApp({ databasePath });
-  t.after(() => app.close());
+  files.cleanup(() => app.close());
 
   const presentation = zip({
     '[Content_Types].xml': '<Types><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/></Types>',
@@ -651,7 +661,7 @@ test('removing a PPT preserves saved uses and keeps old removal records through 
 test('the course removal command removes every course asset but never a background', async t => {
   const files = await fixture(t);
   const app = createApp({ databasePath: join(files.root, 'app.sqlite') });
-  t.after(() => app.close());
+  files.cleanup(() => app.close());
   const add = async (name: string, bytes: Buffer, purpose?: Asset['purpose']) => {
     const response = await upload(app, name, bytes, { purpose });
     assert.equal(response.statusCode, 201, response.body);
@@ -704,7 +714,7 @@ test('the course removal command removes every course asset but never a backgrou
 test('Word preview falls back to pure JS rendering instead of a missing-component error', async t => {
   const files = await fixture(t);
   const app = createApp({ databasePath: join(files.root, 'app.sqlite') });
-  t.after(() => app.close());
+  files.cleanup(() => app.close());
   const uploaded = await upload(app, 'lesson.docx', wordPackage());
   assert.equal(uploaded.statusCode, 201, uploaded.body);
   const asset = uploaded.json<Asset>();
@@ -725,7 +735,7 @@ function sliceOf(content: Buffer, chunkBytes: number, sequence: number) {
 test('chunked upload assembles a multi-chunk file, tolerates retries, and rejects disorder', async (t) => {
   const files = await fixture(t);
   const { app } = await files.open();
-  t.after(() => app.close());
+  files.cleanup(() => app.close());
   // 刚好跨过一片：既验证多片合并，也不让测试自身占太多内存。
   const content = Buffer.alloc(uploadChunkBytes + 1024, 'a');
   const name = encodeURIComponent('大课件.txt');
@@ -784,7 +794,7 @@ test('chunked upload assembles a multi-chunk file, tolerates retries, and reject
 test('chunked upload rejects oversize sessions and invalid sessions before writing anything', async (t) => {
   const files = await fixture(t);
   const { app } = await files.open();
-  t.after(() => app.close());
+  files.cleanup(() => app.close());
   const name = encodeURIComponent('超大.pptx');
   const tooLarge = await app.inject({
     method: 'POST', url: '/api/assets/uploads?purpose=course',
@@ -822,7 +832,7 @@ test('chunked upload rejects oversize sessions and invalid sessions before writi
 test('chunked upload validates the assembled bytes and cleans up when the format is wrong', async (t) => {
   const files = await fixture(t);
   const { app } = await files.open();
-  t.after(() => app.close());
+  files.cleanup(() => app.close());
   const content = Buffer.alloc(uploadChunkBytes + 16, 'a');
   const begin = await app.inject({
     method: 'POST', url: '/api/assets/uploads?purpose=course',

@@ -219,7 +219,7 @@ function isUtf8Text(bytes: Buffer) {
 function isHtml(bytes: Buffer) {
   try {
     const head = new TextDecoder('utf-8', { fatal: true })
-      .decode(bytes.subarray(0, 4096)).replace(/^\uFEFF/, '').trimStart();
+      .decode(bytes.subarray(0, 4096), { stream: bytes.length > 4096 }).replace(/^\uFEFF/, '').trimStart();
     return /^(?:<!doctype\s+html\b|<html\b|<head\b|<meta\b|<!--|<\?xml\b)/i.test(head)
       && /<(?:html|head|body)\b/i.test(head);
   } catch {

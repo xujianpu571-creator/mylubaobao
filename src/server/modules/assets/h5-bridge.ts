@@ -87,14 +87,15 @@ const bridgeSource = `(function () {
     if (course) {
       var page = Number(course.page);
       if (!isFinite(page) || Math.floor(page) !== page || page < 1) return;
-      var message = { source: CHILD, type: 'page', page: page };
+      var message = { source: CHILD, type: 'page', page: page, canSeek: typeof course.goToPage === 'function' };
       var count = Number(course.count);
       if (isFinite(count) && Math.floor(count) === count && count >= page) message.count = count;
       post(message);
       return;
     }
     if (!scrollPaged()) return;
-    post({ source: CHILD, type: 'page', page: currentPage(), count: pageCount() });
+    // 滚动分屏由桥接自身定位到任意屏，可安全提供控台跳页与总屏数。
+    post({ source: CHILD, type: 'page', page: currentPage(), count: pageCount(), canSeek: true });
   }
   function dispatchSynthetic(direction) {
     var key = direction === 'previous' ? 'ArrowLeft' : 'ArrowRight';
@@ -207,7 +208,7 @@ const bridgeSource = `(function () {
     if (!event || event.source !== window.parent) return;
     var data = event.data;
     if (!data || typeof data !== 'object' || data.source !== HOST) return;
-    if (data.type === 'mode') { active = data.interactive === true; if (active) report(); return; }
+    if (data.type === 'mode') { active = data.interactive === true; report(); return; }
     if (data.type === 'turn') { if (active) turn(data.turn); return; }
     if (data.type === 'go-page') { goPage(Number(data.page)); return; }
   });

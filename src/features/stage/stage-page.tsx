@@ -129,6 +129,14 @@ function StageOccupied({ onTakeOver, onLogout }: { onTakeOver: () => void; onLog
   );
 }
 
+type PageWrite = { meetingId: string; assetId: string; page: MeetingSnapshot['coursePage'] };
+
+// PATCH 回执可能先于实时推送到达。始终以同一份课件最近确认的页码为准。
+function confirmedPage(snapshot: MeetingSnapshot, ack: PageWrite | null) {
+  return ack?.meetingId === snapshot.id && ack.assetId === snapshot.layouts.display.activeCourseId &&
+    ack.page.revision > snapshot.coursePage.revision ? ack.page : snapshot.coursePage;
+}
+
 function StageView({ session, snapshot, onLogout, accountName }: {
   session: MeetingSession; snapshot: MeetingSnapshot; onLogout?: () => void; accountName?: string;
 }) {
@@ -329,14 +337,31 @@ function StageView({ session, snapshot, onLogout, accountName }: {
     recording.listDevices(snapshot.id);
   }, [guideStep, recording.devices, recording.deviceId, recording.listing, snapshot.id]);
 
-  // 讲台发起翻页：共享页码按 PATCH 顺序逐条上报，避免并发争抢 revision；失败不伪造成功，下次翻页再报。
+  // 连续翻页串行提交，以上次成功回执为基准。中间回执不能把本地画面拉回上一页。
+  const meetingId = snapshot.id;
+  const assetId = layout.activeCourseId;
   const pageSyncQueue = useRef<Promise<void>>(Promise.resolve());
+  const lastAck = useRef<PageWrite | null>(null);
+  const [pendingPage, setPendingPage] = useState<PageWrite | null>(null);
   const reportCoursePage = useCallback((next: number, count?: number) => {
-    const meetingId = latest.current.id;
-    pageSyncQueue.current = pageSyncQueue.current
-      .then(async () => { await meetingApi.setCoursePage(meetingId, next, count); })
-      .catch(error => { console.error('[课件翻页] 同步控台失败', error); });
-  }, []);
+    const current = latest.current;
+    if (!assetId || current.id !== meetingId || current.layouts.display.activeCourseId !== assetId) return;
+    const page = confirmedPage(current, lastAck.current);
+    setPendingPage(before => before?.assetId === assetId && before.meetingId === meetingId
+      ? before : { meetingId, assetId, page });
+    const write = pageSyncQueue.current.then(async () => {
+      if (latest.current.id !== meetingId || latest.current.layouts.display.activeCourseId !== assetId) return;
+      // 只沿用本队列的回执，不用后来收到的控台跳页版本替旧操作放行。
+      const expected = confirmedPage(current, lastAck.current);
+      const result = await meetingApi.setCoursePage(meetingId, assetId, next, expected.revision, count);
+      lastAck.current = { meetingId, assetId, page: result.coursePage };
+    }).catch(error => {
+      console.error('[课件翻页] 同步控台失败', error);
+    }).finally(() => {
+      if (pageSyncQueue.current === write) setPendingPage(null);
+    });
+    pageSyncQueue.current = write;
+  }, [meetingId, assetId]);
   // 讲台操作音视频播放/暂停/定位：同样按顺序上报共享播放状态，控台与讲台的播放器按快照对齐。
   const playbackSyncQueue = useRef<Promise<void>>(Promise.resolve());
   const reportCoursePlayback = useCallback((playing: boolean, positionMs: number) => {
@@ -349,9 +374,11 @@ function StageView({ session, snapshot, onLogout, accountName }: {
       .catch(error => { console.error('[课件播放] 同步控台失败', error); });
   }, []);
   // 课件页预览句柄保持稳定引用：无关的讲台风渲染不再让 PDF/Word 镜像重跑 effect。
+  const displayed = pendingPage?.meetingId === meetingId && pendingPage.assetId === assetId
+    ? pendingPage.page : confirmedPage(snapshot, lastAck.current);
   const directorCoursePage = useMemo(() => ({
-    page: snapshot.coursePage.page, revision: snapshot.coursePage.revision,
-  }), [snapshot.coursePage.page, snapshot.coursePage.revision]);
+    page: displayed.page, revision: displayed.revision,
+  }), [displayed.page, displayed.revision]);
   const pageSyncNotice = wordFollowUnavailable ? '手机暂不能跟随此 Word 课件。' : undefined;
   const stagePagePreview = useMemo(() => ({
     toolbar: null as HTMLDivElement | null,
