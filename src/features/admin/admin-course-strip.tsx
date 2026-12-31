@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { Button, Field, IconButton } from '../../components/ui/controls.tsx';
 import { Icon } from '../../components/ui/icon.tsx';
-import { canRemoveCourse, type Asset } from '../../contracts/assets.ts';
+import { assetRemarkLength, canRemoveCourse, cleanAssetRemark, maxAssetRemarkLength, type Asset } from '../../contracts/assets.ts';
 import type { CanvasLayout } from '../../contracts/layout.ts';
 import { assetContentUrl, assetKeynoteDeckUrl } from '../meeting/meeting-api.ts';
 import { loadCoursePage, peekCoursePage } from '../meeting/course-page-cache.ts';
 import { loadPptThumb, loadTextPreview, peekPptThumb, peekTextPreview } from '../meeting/course-thumb-cache.ts';
-import { pickAdjacentCourse, withCourse } from '../meeting/course-queue.ts';
+import { pickAdjacentCourse, reorderCourseQueue, withCourse } from '../meeting/course-queue.ts';
 import { pptPages, resolvePptPage, type PptPages } from '../meeting/course-pagination.ts';
 import { acquirePptDeck, preloadPptDeck } from '../meeting/ppt-deck-cache.ts';
 import { preloadKeynoteDeck } from '../meeting/keynote-deck-cache.ts';
@@ -25,15 +25,36 @@ function shortCourseName(name: string): string {
 
 type Preview = { status: 'loading' | 'ready' | 'error'; url?: string; pageCount?: number };
 
+type DragSession = {
+  id: string;
+  from: number;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  /** 拖拽开始时各卡片的中线 X（滑动条会被横向滚动裁切时，只用于判定换位）。 */
+  centers: number[];
+  /** 卡片槽距（卡片宽 + 间距），用于让其它卡片让位。 */
+  pitch: number;
+  target: number;
+  moved: boolean;
+  card: HTMLDivElement;
+  stripRect: DOMRect;
+  cleanup: () => void;
+};
+
+type DragView = { id: string; dx: number; target: number; from: number; pitch: number };
+
 /**
  * 控台导播台：讲台画布下方的课件预览条。
  * 左侧添加课件，横向卡片单选即切到讲台（16:9 缩略图：图片直读、PDF/Word 惰性取首屏、其它类型用图标）；
  * PDF、Word、PPT、Keynote 和支持跳页协议的 HTML 在条头提供翻页与页码跳转。
  * PPT 页数取解析后的 deck 并按讲台同一隐藏页规则步进；HTML 仅在 H5 上报可跳页与总页数后提供控台翻页。
+ * 卡片底部备注行单击行内编辑（挂在资产上跨场保留，Enter/失焦保存、Esc 取消、清空即删除）；
+ * 按住卡片拖动超过 6px 进入排序，中线换位、松手写回本场 courseQueue（不改当前课件、不重置页码）。
  */
 export function AdminCourseStrip({
   assets, layout, coursePage, h5Count, disabled, uploading, uploadPercent, loadError,
-  onCoursePage, onSelectCourse, onChangeLayout, onUpload, onRemove, onReload,
+  onCoursePage, onSelectCourse, onChangeLayout, onRemark, onUpload, onRemove, onReload,
 }: {
   assets: Asset[];
   layout: CanvasLayout;
@@ -46,6 +67,7 @@ export function AdminCourseStrip({
   onCoursePage: (page: number) => void;
   onSelectCourse: (assetId: string) => void;
   onChangeLayout: (layout: CanvasLayout) => void;
+  onRemark: (assetId: string, remark: string) => void;
   onUpload: (files: File[]) => void;
   onRemove: (asset: Asset) => void;
   onReload: () => void;
@@ -193,6 +215,157 @@ export function AdminCourseStrip({
     commitPage();
   }
 
+  // 备注行内编辑：独立于「选课件」按钮，不会误触切换；保存后挂在资产上，跨场保留。
+  const interactive = disabled || uploading;
+  const [remarkEdit, setRemarkEdit] = useState<{ id: string; draft: string } | null>(null);
+  const remarkDone = useRef(false);
+
+  useEffect(() => {
+    if (!interactive) return;
+    remarkDone.current = true;
+    setRemarkEdit(null);
+  }, [interactive]);
+
+  function startRemarkEdit(asset: Asset) {
+    if (interactive) return;
+    remarkDone.current = false;
+    setRemarkEdit({ id: asset.id, draft: asset.remark ?? '' });
+  }
+
+  function commitRemark() {
+    const edit = remarkEdit;
+    if (!edit || remarkDone.current) return;
+    remarkDone.current = true;
+    setRemarkEdit(null);
+    if (interactive) return;
+    const next = cleanAssetRemark(edit.draft);
+    if (assetRemarkLength(next) > maxAssetRemarkLength) return;
+    const current = assets.find(asset => asset.id === edit.id)?.remark ?? '';
+    if (next === current) return;
+    onRemark(edit.id, next);
+  }
+
+  function cancelRemarkEdit() {
+    remarkDone.current = true;
+    setRemarkEdit(null);
+  }
+
+  // 拖拽排序：按住卡片移动超过 6px 才进入拖拽（区分单击选课件）；
+  // 拖动时 DOM 顺序保持不动，被拖卡片跟手平移、其余卡片按槽位让开，松手一次写回新顺序。
+  const strip = useRef<HTMLDivElement>(null);
+  const drag = useRef<DragSession | null>(null);
+  const [dragView, setDragView] = useState<DragView | null>(null);
+  const suppressClick = useRef(false);
+
+  function endDrag() {
+    const session = drag.current;
+    if (!session) return;
+    drag.current = null;
+    session.cleanup();
+    if (session.card.hasPointerCapture?.(session.pointerId)) {
+      try { session.card.releasePointerCapture(session.pointerId); } catch { /* 指针可能已释放 */ }
+    }
+    setDragView(null);
+  }
+
+  function releaseClickGuard() {
+    suppressClick.current = true;
+    window.setTimeout(() => { suppressClick.current = false; }, 150);
+  }
+
+  function cancelDrag() {
+    if (!drag.current) return;
+    endDrag();
+  }
+
+  function startDrag(event: ReactPointerEvent<HTMLDivElement>, asset: Asset, index: number) {
+    if (interactive || remarkEdit || drag.current || courses.length < 2) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if ((event.target as Element).closest('input, .course-card-remove, .course-card-remark')) return;
+    const container = strip.current;
+    if (!container) return;
+    const nodes = Array.from(container.querySelectorAll<HTMLElement>('.course-strip-cards > .course-card[data-course-id]'));
+    if (nodes.length < 2) return;
+    const centers = nodes.map(node => {
+      const rect = node.getBoundingClientRect();
+      return rect.left + rect.width / 2;
+    });
+    const pitch = centers[1] - centers[0];
+    if (!(pitch > 0)) return;
+    const card = event.currentTarget;
+    const session: DragSession = {
+      id: asset.id, from: index, pointerId: event.pointerId,
+      startX: event.clientX, startY: event.clientY,
+      centers, pitch, target: index, moved: false, card,
+      stripRect: container.getBoundingClientRect(), cleanup: () => {},
+    };
+    const onMove = (move: PointerEvent) => {
+      if (move.pointerId !== session.pointerId || drag.current !== session) return;
+      const dx = move.clientX - session.startX;
+      const dy = move.clientY - session.startY;
+      if (!session.moved) {
+        if (Math.hypot(dx, dy) < 6) return;
+        session.moved = true;
+        try { session.card.setPointerCapture(session.pointerId); } catch { /* 仍可由 window 事件接管 */ }
+      }
+      move.preventDefault();
+      const rect = session.stripRect;
+      const margin = 32;
+      // 拖出课件条（超出留边）视为取消，不写回顺序。
+      if (move.clientX < rect.left - margin || move.clientX > rect.right + margin ||
+          move.clientY < rect.top - margin || move.clientY > rect.bottom + margin) {
+        releaseClickGuard();
+        cancelDrag();
+        return;
+      }
+      let target = 0;
+      for (let i = 0; i < session.centers.length; i += 1) {
+        if (i !== session.from && session.centers[i] < move.clientX) target += 1;
+      }
+      session.target = target;
+      setDragView({ id: session.id, dx, target, from: session.from, pitch: session.pitch });
+    };
+    const onUp = (up: PointerEvent) => {
+      if (up.pointerId !== session.pointerId || drag.current !== session) return;
+      const { moved, from, target } = session;
+      if (moved) releaseClickGuard();
+      endDrag();
+      if (!moved || target === from) return;
+      const ids = courses.map(course => course.id);
+      const [moving] = ids.splice(from, 1);
+      if (moving === undefined) return;
+      ids.splice(target, 0, moving);
+      const courseQueue = reorderCourseQueue(layout.courseQueue, ids);
+      if (!courseQueue.every((id, position) => id === layout.courseQueue[position])) {
+        onChangeLayout({ ...layout, courseQueue });
+      }
+    };
+    const onCancel = (canceled: PointerEvent) => {
+      if (canceled.pointerId !== session.pointerId || drag.current !== session) return;
+      releaseClickGuard();
+      endDrag();
+    };
+    const onKey = (key: KeyboardEvent) => {
+      if (key.key !== 'Escape' || drag.current !== session) return;
+      key.preventDefault();
+      releaseClickGuard();
+      cancelDrag();
+    };
+    session.cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKey);
+    };
+    drag.current = session;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKey);
+  }
+
+  useEffect(() => () => { drag.current?.cleanup(); drag.current = null; }, []);
+
   return (
     <section className="course-strip" aria-label="课件">
       <input type="file" ref={input} multiple hidden
@@ -253,28 +426,48 @@ export function AdminCourseStrip({
       {!courses.length && !unavailable.length ? (
         <p className="course-strip-empty">还没有课件，添加后点击卡片即可在讲台显示。</p>
       ) : (
-        <div className="course-strip-cards" role="group" aria-label="课件列表">
-          {courses.map(asset => {
+        <div ref={strip} className="course-strip-cards" role="group" aria-label="课件列表"
+          data-reordering={dragView ? 'true' : undefined}
+          onDragStart={event => event.preventDefault()}
+          onClickCapture={event => {
+            if (!suppressClick.current) return;
+            suppressClick.current = false;
+            event.preventDefault();
+            event.stopPropagation();
+          }}>
+          {courses.map((asset, index) => {
             const active = activeCourseId === asset.id;
             const preview = cachedPreview(asset);
             const thumbKey = asset.id + ':' + asset.checksum;
             const pptThumb = asset.available && asset.kind === 'ppt' ? peekPptThumb(thumbKey) : undefined;
             const textPreview = asset.available && asset.kind === 'text' ? peekTextPreview(thumbKey) : undefined;
+            const dragging = dragView?.id === asset.id;
+            let shift = 0;
+            if (dragView && !dragging) {
+              if (dragView.from < dragView.target && index > dragView.from && index <= dragView.target) shift = -dragView.pitch;
+              else if (dragView.target < dragView.from && index >= dragView.target && index < dragView.from) shift = dragView.pitch;
+            }
+            const style = dragging ? { transform: `translateX(${dragView.dx}px)` }
+              : shift ? { transform: `translateX(${shift}px)` } : undefined;
+            const remark = asset.remark ?? '';
+            const editingRemark = remarkEdit?.id === asset.id;
             return (
-              <div key={asset.id} className="course-card" data-active={active}>
+              <div key={asset.id} className="course-card" data-active={active}
+                data-course-id={asset.id} data-dragging={dragging ? 'true' : undefined} style={style}
+                onPointerDown={event => startDrag(event, asset, index)}>
                 <button type="button" className="course-card-select" aria-pressed={active}
                   aria-label={'在讲台显示课件 ' + asset.name} disabled={disabled || !asset.available}
                   onClick={() => { if (!active) onSelectCourse(asset.id); }}>
                   <span className="course-card-thumb">
                     {asset.available && asset.kind === 'image' ? (
-                      <img src={assetContentUrl(asset.id)} alt="" loading="lazy" />
+                      <img src={assetContentUrl(asset.id)} alt="" loading="lazy" draggable={false} />
                     ) : asset.available && asset.kind === 'video' ? (
                       // 只取元数据与首帧：不自动播放，失败时浏览器保持空白并显示下方视频图标由 CSS 兜底。
                       <video src={assetContentUrl(asset.id, asset.checksum) + '#t=0.1'} muted playsInline preload="metadata" />
                     ) : asset.available && (asset.kind === 'pdf' || asset.kind === 'word') && preview?.status === 'ready' && preview.url ? (
-                      <img src={preview.url} alt="" />
+                      <img src={preview.url} alt="" draggable={false} />
                     ) : pptThumb ? (
-                      <img src={pptThumb} alt="" />
+                      <img src={pptThumb} alt="" draggable={false} />
                     ) : textPreview ? (
                       <span className="course-card-text" aria-hidden="true">{textPreview}</span>
                     ) : (
@@ -284,6 +477,34 @@ export function AdminCourseStrip({
                   <span className="course-card-name" title={asset.name}>{shortCourseName(asset.name)}</span>
                   <span className="course-card-kind">{asset.available ? formatNames[asset.kind] : '文件缺失'}{active ? ' · 讲台中' : ''}</span>
                 </button>
+                {editingRemark ? (
+                  <input className="course-card-remark course-card-remark-input"
+                    aria-label={'编辑课件备注 ' + asset.name} placeholder="备注（如：张三的演讲文件）"
+                    maxLength={maxAssetRemarkLength} autoFocus value={remarkEdit.draft}
+                    onChange={event => {
+                      const draft = event.currentTarget.value;
+                      setRemarkEdit(current => current && current.id === asset.id ? { ...current, draft } : current);
+                    }}
+                    onBlur={commitRemark}
+                    onKeyDown={event => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        event.currentTarget.blur();
+                      } else if (event.key === 'Escape') {
+                        event.preventDefault();
+                        cancelRemarkEdit();
+                      }
+                    }} />
+                ) : interactive ? (
+                  remark ? <span className="course-card-remark course-card-remark--readonly" title={remark}>{remark}</span> : null
+                ) : (
+                  <button type="button" className="course-card-remark" data-empty={remark ? undefined : 'true'}
+                    title={remark ? remark + '（点击修改）' : '添加备注（如：张三的演讲文件）'}
+                    aria-label={remark ? '修改课件备注 ' + asset.name : '添加课件备注 ' + asset.name}
+                    onClick={() => startRemarkEdit(asset)}>
+                    {remark || '+ 备注'}
+                  </button>
+                )}
                 {canRemoveCourse(asset) && (
                   <IconButton icon="close" className="course-card-remove" label={'移除课件 ' + asset.name}
                     disabled={disabled || uploading} onClick={() => onRemove(asset)} />

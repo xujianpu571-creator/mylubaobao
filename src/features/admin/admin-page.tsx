@@ -244,6 +244,21 @@ function AdminEditor({ inspectorWidth, onInspectorWidthChange, session, snapshot
     if (!layoutDisabled) void send({ action: 'replace-layout', surface, layout: next }, expectedRevision)
   }
 
+  // 课件备注挂在资产上（跨场保留）：先落库再更新目录，失败时提示且保留原备注。
+  async function saveRemark(assetId: string, remark: string) {
+    setNotice('')
+    try {
+      const saved = await meetingApi.setAssetRemark(assetId, remark)
+      if (!mounted.current) return
+      const next = saved.remark ?? ''
+      setAssets(current => current.map(asset => asset.id === assetId ? { ...asset, remark: next } : asset))
+      void refreshAssets()
+    } catch (error) {
+      if (!mounted.current) return
+      setNotice(meetingErrorText(error, '备注保存失败，请重试。'))
+    }
+  }
+
   async function saveScheme(name: string) {
     setSchemeBusy(true)
     setSchemeError('')
@@ -590,6 +605,7 @@ function AdminEditor({ inspectorWidth, onInspectorWidthChange, session, snapshot
             onCoursePage={page => void send({ action: 'course-page', page })}
             onSelectCourse={assetId => void send({ action: 'select-course', assetId })}
             onChangeLayout={changeLayout}
+            onRemark={(assetId, remark) => void saveRemark(assetId, remark)}
             onUpload={files => void upload(files, 'course')}
             onRemove={showRemoveCourse}
             onReload={() => void refreshAssets()} />

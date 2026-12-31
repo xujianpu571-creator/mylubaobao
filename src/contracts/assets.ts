@@ -16,6 +16,21 @@ export function participantCourseKind(kind: AssetKind): ParticipantCourseKind | 
   return kind === 'image' || kind === 'pdf' || kind === 'word' || kind === 'text' || kind === 'video' ? kind : null;
 }
 
+/** 课件备注上限：40 个字（按 Unicode 字符计数）。前端输入框与服务端校验共用此处。 */
+export const maxAssetRemarkLength = 40;
+
+/**
+ * 备注只保留可读文本：控制字符（含换行、制表）折成空格、连续空白合并、去首尾空格。
+ * 清空后即视为删除备注；超长校验由调用方按 maxAssetRemarkLength 判断。
+ */
+export function cleanAssetRemark(value: string): string {
+  return value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function assetRemarkLength(remark: string): number {
+  return [...remark].length;
+}
+
 export interface Asset {
   id: string;
   kind: AssetKind;
@@ -26,6 +41,8 @@ export interface Asset {
   checksum: string;
   createdAt: string;
   available: boolean;
+  /** 课件备注（谁的演讲文件 / 日程提示），挂在资产上跨场保留；空串表示未填写。 */
+  remark?: string;
   removedFromList?: true;
 }
 

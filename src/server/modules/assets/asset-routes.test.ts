@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -851,4 +851,53 @@ test('chunked upload validates the assembled bytes and cleans up when the format
   assert.equal(complete.json().code, 'ASSET_INVALID_FILE');
   assert.deepEqual(await readdir(join(files.directory, '.uploads')), []);
   assert.deepEqual((await app.inject('/api/assets')).json<Asset[]>(), []);
+});
+
+test('course remarks persist on the asset, validate input and migrate old databases', async (t) => {
+  const files = await fixture(t);
+  const { app, store } = await files.open();
+  files.cleanup(() => app.close());
+  const saved = await store.save({ name: 'notes.txt', kind: 'text', mime: 'text/plain', purpose: 'course' }, Buffer.from('hi'));
+  assert.equal(saved.remark, '');
+  const patch = (id: string, remark: unknown) => app.inject({
+    method: 'PATCH', url: '/api/assets/' + id + '/remark', payload: { remark },
+  });
+
+  const updated = await patch(saved.id, '  张三的演讲文件\n（第 2 天）  ');
+  assert.equal(updated.statusCode, 200, updated.body);
+  assert.equal(updated.json().remark, '张三的演讲文件 （第 2 天）');
+  assert.equal(updated.headers['cache-control'], 'no-store');
+  const listed = (await app.inject('/api/assets')).json<Asset[]>();
+  assert.equal(listed.find(asset => asset.id === saved.id)?.remark, '张三的演讲文件 （第 2 天）');
+
+  // 40 个字符（emoji 按字符计数）允许；超长、非文本与不存在的资产均拒绝；清空即删除备注。
+  assert.equal((await patch(saved.id, '备注'.repeat(20))).statusCode, 200);
+  const emoji = await patch(saved.id, '😀'.repeat(40));
+  assert.equal(emoji.statusCode, 200, emoji.body);
+  assert.equal(emoji.json().remark, '😀'.repeat(40));
+  const tooLong = await patch(saved.id, '字'.repeat(41));
+  assert.equal(tooLong.statusCode, 400);
+  assert.equal(tooLong.json().code, 'ASSET_REMARK_TOO_LONG');
+  const invalid = await patch(saved.id, 123);
+  assert.equal(invalid.statusCode, 400);
+  assert.equal(invalid.json().code, 'ASSET_INVALID_REMARK');
+  const cleared = await patch(saved.id, '');
+  assert.equal(cleared.statusCode, 200);
+  assert.equal(cleared.json().remark, '');
+  assert.equal((await patch('00000000-0000-4000-8000-000000000000', 'x')).statusCode, 404);
+  const background = await store.save({ name: 'bg.png', kind: 'image', mime: 'image/png', purpose: 'background' }, png);
+  assert.equal((await patch(background.id, 'x')).statusCode, 404);
+  assert.equal((await app.inject({ method: 'PATCH', url: '/api/assets/' + saved.id + '/remark', payload: {} })).statusCode, 400);
+
+  // 旧库没有 remark 列：启动时补列，旧数据备注为空串且可写。
+  const db = new DatabaseSync(join(files.root, 'legacy.sqlite'));
+  db.exec(await readFile(new URL('../../db/migrations/003-assets.sql', import.meta.url), 'utf8'));
+  db.prepare(`INSERT INTO assets (id, kind, purpose, name, mime, size, storage_key, checksum, created_at)
+    VALUES (?, 'text', 'course', 'old.txt', 'text/plain', 2, ?, ?, '2026-01-01T00:00:00.000Z')`)
+    .run(saved.id, saved.id, 'a'.repeat(64));
+  const legacy = createAssetStore(db, join(files.root, 'legacy-assets'));
+  assert.equal(legacy.list()[0]?.remark, '');
+  assert.equal(legacy.setRemark(saved.id, '旧库备注')?.remark, '旧库备注');
+  assert.equal(legacy.getMetadata(saved.id)?.remark, '旧库备注');
+  db.close();
 });

@@ -26,6 +26,23 @@ export function pickAdjacentCourse(
   return { status: courseQueue.some(id => playableAssets.has(id)) ? 'boundary' : 'empty' };
 }
 
+/**
+ * 拖拽排序后的新队列：只重排传入的可见课件 id，队列里其它项（如缺失引用）保持原槽位不动。
+ * 不在队列中的 id 忽略，重复 id 只取首个；返回与 queue 等长的排列，不会丢失引用。
+ */
+export function reorderCourseQueue(queue: readonly string[], ordered: readonly string[]): string[] {
+  const next: string[] = [];
+  const taken = new Set<string>();
+  for (const id of ordered) {
+    if (queue.includes(id) && !taken.has(id)) {
+      taken.add(id);
+      next.push(id);
+    }
+  }
+  let index = 0;
+  return queue.map(id => (taken.has(id) ? next[index++] : id));
+}
+
 /** 选择课件：唯一当前课件 activeCourseId，同时确保在课件队列里并打开课件模块显示。 */
 export function selectCourse(layout: CanvasLayout, id: string): CanvasLayout {
   const courseQueue = layout.courseQueue.includes(id) ? layout.courseQueue : [...layout.courseQueue, id];

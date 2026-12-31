@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Asset } from '../../contracts/assets.ts';
 import type { CanvasLayout } from '../../contracts/layout.ts';
-import { pickAdjacentCourse, selectCourse, withCourse } from './course-queue.ts';
+import { pickAdjacentCourse, reorderCourseQueue, selectCourse, withCourse } from './course-queue.ts';
 
 function asset(id: string, kind: Asset['kind'], available = true): Asset {
   return { id, kind, available, purpose: 'course', name: id, mime: '', size: 1, checksum: '', createdAt: '' };
@@ -80,4 +80,15 @@ test('withCourse disabling the active course falls back to an available course',
   const next = withCourse(layout, document.id, false, [presentation, document]);
   assert.equal(next.activeCourseId, presentation.id);
   assert.deepEqual(next.courseQueue, [presentation.id]);
+});
+
+test('reorderCourseQueue applies the dragged visible order and keeps missing references in their slots', () => {
+  const queue = [image.id, 'missing', presentation.id, pdf.id, text.id];
+  // 可见课件 [image, presentation, pdf, text] 拖成 pdf 在前、text 其次；缺失引用留在原槽位。
+  assert.deepEqual(reorderCourseQueue(queue, [pdf.id, text.id, image.id, presentation.id]),
+    [pdf.id, 'missing', text.id, image.id, presentation.id]);
+  // 缺失引用的槽位不动，所以只传入部分可见 id 时顺序不变；未知 id 与重复 id 被忽略。
+  assert.deepEqual(reorderCourseQueue(queue, [pdf.id, '未知', pdf.id]), queue);
+  assert.deepEqual(reorderCourseQueue(queue, [image.id, 'missing', presentation.id, pdf.id, text.id]), queue);
+  assert.deepEqual(reorderCourseQueue([], [image.id]), []);
 });

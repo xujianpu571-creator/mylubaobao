@@ -10,7 +10,7 @@ type AssetListRow = AssetRow & { removedFromList: 0 | 1 };
 type AssetInput = Pick<Asset, 'name' | 'kind' | 'mime' | 'purpose'>;
 
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const columns = 'id, name, kind, mime, size, purpose, checksum, created_at AS createdAt, storage_key AS storageKey';
+const columns = 'id, name, kind, mime, size, purpose, checksum, created_at AS createdAt, storage_key AS storageKey, remark';
 
 function missingFile(error: unknown) {
   return ['ENOENT', 'ENOTDIR', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '');
@@ -24,6 +24,7 @@ function assetInfo(row: AssetRow, available: boolean): Asset {
   return {
     id: row.id, name: row.name, kind: row.kind, mime: row.mime, size: row.size,
     purpose: row.purpose, checksum: row.checksum, createdAt: row.createdAt, available,
+    remark: row.remark ?? '',
   };
 }
 
@@ -44,6 +45,11 @@ export function createAssetStore(db: DatabaseSync, directory: string | undefined
   if (keynoteSchema && !keynoteSchema.sql.includes("'keynote'")) {
     db.exec(readFileSync(new URL('../../db/migrations/050-asset-keynote.sql', import.meta.url), 'utf8'));
   }
+  // 旧库 assets 表没有备注列：按列是否存在补列，保证每次启动幂等。
+  const remarkColumn = db.prepare("SELECT 1 FROM pragma_table_info('assets') WHERE name = 'remark'").get();
+  if (!remarkColumn) {
+    db.exec(readFileSync(new URL('../../db/migrations/051-asset-remark.sql', import.meta.url), 'utf8'));
+  }
   if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'removed_ppt_courses'").get()) {
     db.exec('INSERT OR IGNORE INTO removed_courses (asset_id) SELECT asset_id FROM removed_ppt_courses');
   }
@@ -52,6 +58,7 @@ export function createAssetStore(db: DatabaseSync, directory: string | undefined
     FROM assets ORDER BY created_at, rowid
   `);
   const get = db.prepare(`SELECT ${columns} FROM assets WHERE id = ?`);
+  const updateRemark = db.prepare('UPDATE assets SET remark = ? WHERE id = ?');
   const removeCourse = db.prepare('INSERT INTO removed_courses (asset_id) VALUES (?) ON CONFLICT (asset_id) DO NOTHING');
   const insert = db.prepare(`
     INSERT INTO assets (id, name, kind, mime, size, purpose, checksum, created_at, storage_key)
@@ -96,6 +103,14 @@ export function createAssetStore(db: DatabaseSync, directory: string | undefined
     getMetadata(id: string) {
       const row = lookup(id);
       return row && assetInfo(row, available(row));
+    },
+    /** 保存课件备注（挂在资产上跨场保留）；只接受已存在的课件资产。 */
+    setRemark(id: string, remark: string) {
+      const row = lookup(id);
+      if (!row || row.purpose !== 'course') return undefined;
+      updateRemark.run(remark, id);
+      const saved = lookup(id);
+      return saved && assetInfo(saved, available(saved));
     },
     exists(id: string, purpose: AssetPurpose) {
       const row = lookup(id);

@@ -2,7 +2,7 @@ import type { FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { maxAssetBytes, type Asset } from '../../../contracts/assets.ts';
+import { assetRemarkLength, cleanAssetRemark, maxAssetBytes, maxAssetRemarkLength, type Asset } from '../../../contracts/assets.ts';
 import { PdfPreviewError } from '../../adapters/pdf/pdf-preview.ts';
 import { WordPreviewError } from '../../adapters/word/word-preview.ts';
 import { byteRange } from '../../byte-range.ts';
@@ -92,6 +92,24 @@ export function registerAssetRoutes(app: FastifyInstance, store: AssetStore,
   });
 
   app.get('/api/assets', (_request, reply) => reply.header('Cache-Control', 'no-store').send(store.list()));
+
+  // 课件备注：挂在资产上（同一文件的备注跨场保留），清空字符串即删除备注。
+  app.patch<{ Params: { id: string } }>('/api/assets/:id/remark', {
+    // 备注上限 40 字，显式给小额度，避免 fixture/网关的小 bodyLimit 或全局额度影响。
+    bodyLimit: 4 * 1024,
+  }, (request, reply) => {
+    const body = (request.body ?? {}) as { remark?: unknown };
+    if (typeof body.remark !== 'string') {
+      return sendError(reply, 400, 'ASSET_INVALID_REMARK', '备注内容无效。');
+    }
+    const remark = cleanAssetRemark(body.remark);
+    if (assetRemarkLength(remark) > maxAssetRemarkLength) {
+      return sendError(reply, 400, 'ASSET_REMARK_TOO_LONG', `备注不能超过 ${maxAssetRemarkLength} 个字。`);
+    }
+    const asset = store.setRemark(request.params.id, remark);
+    if (!asset) return sendError(reply, 404, 'ASSET_UNAVAILABLE', '课件不存在。');
+    return reply.header('Cache-Control', 'no-store').send(asset);
+  });
 
   app.post<{ Querystring: { purpose?: unknown } }>('/api/assets', {
     bodyLimit: maxAssetBytes,

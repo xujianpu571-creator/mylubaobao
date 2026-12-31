@@ -256,6 +256,12 @@ export const meetingApi = {
     }
     return { blob, pageCount };
   },
+  /** 保存课件备注（资产属性，跨场保留）；成功后失效目录缓存，避免聚焦刷新时拿回旧备注。 */
+  setAssetRemark: async (id: string, remark: string) => {
+    const asset = await request<Asset>('/assets/' + encodeURIComponent(id) + '/remark', json({ remark }, 'PATCH'));
+    invalidateAssetsCache();
+    return asset;
+  },
   upload: async (file: File, purpose: AssetPurpose, onProgress?: (sent: number) => void) => {
     const result = file.size > uploadChunkThreshold
       ? await uploadInChunks(file, purpose, onProgress) : await uploadWhole(file, purpose, onProgress);

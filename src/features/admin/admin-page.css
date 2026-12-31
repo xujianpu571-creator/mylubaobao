@@ -119,6 +119,79 @@
   width: 132px;
 }
 
+/* 课件拖拽排序：宽屏（含触屏一体机）按住卡片拖动；窄屏保留横向滑动滚动条。 */
+@media (min-width: 900px) {
+  .course-strip-cards .course-card {
+    touch-action: none;
+  }
+}
+
+.course-strip-cards[data-reordering='true'] {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.course-strip-cards[data-reordering='true'] .course-card {
+  cursor: grabbing;
+}
+
+.course-strip-cards[data-reordering='true'] .course-card:not([data-dragging='true']) {
+  transition: transform 0.15s ease;
+}
+
+.course-strip-cards .course-card[data-dragging='true'] {
+  z-index: 3;
+  opacity: 0.6;
+  border-color: var(--blue);
+  box-shadow: 0 6px 16px var(--shadow);
+  transition: none;
+}
+
+/* 课件备注行：有备注显示文字、无备注显示浅灰「+ 备注」，单击在该行内编辑 */
+.course-strip-cards .course-card-remark {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0 6px 6px;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: var(--t2);
+  font-size: 11px;
+  line-height: 1.35;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.course-strip-cards button.course-card-remark:hover {
+  color: var(--t1);
+}
+
+.course-strip-cards .course-card-remark[data-empty='true'] {
+  color: var(--t3);
+}
+
+.course-strip-cards .course-card-remark--readonly {
+  cursor: default;
+}
+
+.course-strip-cards .course-card-remark-input {
+  width: calc(100% - 12px);
+  min-height: 22px;
+  height: 22px;
+  margin: 0 6px 6px;
+  padding: 0 4px;
+  border: 1px solid var(--blue);
+  border-radius: var(--r-sm);
+  outline: none;
+  background: var(--surface);
+  color: var(--t1);
+  font-size: 11px;
+  line-height: 20px;
+}
+
 .course-strip-empty {
   margin: 0;
   padding: 12px 0;
