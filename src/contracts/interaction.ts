@@ -19,9 +19,10 @@ export const botLimits = {
   /**
    * 2026-12-31 百人同问扩容（原 20 / 10 / 2 会在第 11 条起静默丢弃、本场最多回 20 条）：
    * 回复上限 20 → 200，在途+排队 10 → 120，回复并发 2 → 8（真实上游并发由模型路由的通道并发池兜底）。
+   * 2027-01-01 取消「每场 200 条即终身停回」：上限提到 1000 仅作费用安全阀，到顶写失败原因不静默丢弃。
    * 运行期可用 MYLUBAOBAO_BOT_MAX_REPLIES / MYLUBAOBAO_BOT_MAX_PENDING / MYLUBAOBAO_BOT_CONCURRENCY 覆盖。
    */
-  maxRepliesPerMeeting: 200,
+  maxRepliesPerMeeting: 1000,
   maxPending: 120,
   /** 回复（自动答复 / 语音指令）并发；与通道并发池取小值。 */
   replyConcurrency: 8,
@@ -31,14 +32,14 @@ export const botLimits = {
   /**
    * 阶段小结：不再逐段复制阶段结论，而是按课堂节奏攒够一段再请模型提炼。
    * 距上一条小结的课堂时间 ≥ summaryMinIntervalMs 或期间新增定稿 ≥ summaryMinChars，任一满足即触发；
-   * 课间可结算，结束时先结算剩余积压再停；每场最多 maxSummariesPerMeeting 条，输出按 summaryMaxLength 截断。
+   * 课间可结算，结束时先结算剩余积压再停；输出按 summaryMaxLength 截断。
+   * 2027-01-01 取消每场 12 条终身上限：节奏由间隔与字数门槛控制，会议再长也持续小结。
    */
   summaryMaxLength: 110,
   summaryMinChars: 240,
   summaryMinIntervalMs: 120_000,
-  maxSummariesPerMeeting: 12,
   summaryInputMaxChars: 1_200,
-  /** 主动发文（观点分享 / 课堂提问）：长度、节奏、间隔、每场上限与上下文窗口。 */
+  /** 主动发文（观点分享 / 课堂提问）：长度、节奏、滑动窗口限额与上下文窗口。 */
   postShareMaxLength: 90,
   postQuestionMaxLength: 60,
   postFirstDelayMs: 90_000,
@@ -47,9 +48,15 @@ export const botLimits = {
   postMinIntervalMs: 150_000,
   postQuestionMinIntervalMs: 240_000,
   postCooldownAfterOtherMs: 45_000,
-  maxPostsPerMeeting: 10,
-  maxSharesPerMeeting: 6,
-  maxQuestionsPerMeeting: 4,
+  /**
+   * 2027-01-01 取消「每场 10 条（观点 6 + 提问 4）终身上限」：改为按滑动窗口限速，长会持续可用。
+   * 任意 postWindowMs 内最多 maxPostsPerWindow 条（其中观点 ≤ maxSharesPerWindow、提问 ≤ maxQuestionsPerWindow）；
+   * 观点 / 提问总量维持约 3:2（见 interaction-bot questionQuotaAllows）。
+   */
+  postWindowMs: 10 * 60_000,
+  maxPostsPerWindow: 2,
+  maxSharesPerWindow: 2,
+  maxQuestionsPerWindow: 1,
   postContextSegments: 24,
   postInputMaxChars: 1_600,
   postTimeoutMs: 12_000,

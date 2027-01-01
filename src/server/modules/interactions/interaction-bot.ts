@@ -74,6 +74,8 @@ export interface InteractionBotDeps {
   publishDanmaku?: (meetingId: string, text: string, kind: 'reply' | 'welcome') => boolean;
   /** 读取本场定稿字幕（与纪要、小结共用同一实现）；未注入时不启用鲁宝宝主动发文。 */
   readCaptions?: SummaryCaptionReader;
+  /** 读取本场「最新」定稿字幕（按时间升序返回最近 limit 条）；未注入时退回 readCaptions 从头取，超长会议会丢后段。 */
+  readLatestCaptions?: (id: string, limit: number) => ReadonlyArray<{ id?: string; text: string; startMs: number; endMs: number }>;
   /** 读取本场会议信息（主题 / 演讲人 / 状态 / 开始时间）；未注入时退回 store 里的主题与状态。 */
   readMeetingInfo?: (meetingId: string) => BotMeetingContext | null;
   /** 读取本场课堂纪要（阶段 / 当前草稿 / 成文总结）；未注入时鲁宝宝不知道纪要与进展。 */
@@ -83,8 +85,11 @@ export interface InteractionBotDeps {
 type QueuedQuestion = { meetingId: string; question: InteractionQuestion };
 type HistoryEntry = { question: string; answer: string };
 
-const maxHistory = 4;
+const maxHistory = 6;
 const welcomeFallbackTopic = '';
+/** 课堂纪要上下文字符预算：早期阶段压缩为标题行，最近 8 段保留全文，总长不超该预算。 */
+const minutesContextBudget = 4_000;
+const minutesContextFullPhases = 8;
 
 export function botProviderConfiguration(): ProviderConfiguration {
   return {
@@ -141,12 +146,23 @@ function formatMinutesContext(minutes: BotMinutesContext): string {
   const sections: string[] = [];
   const phases = minutes.phases ?? [];
   if (phases.length) {
-    const rows = phases.slice(-8).map(phase => {
+    // 长期记忆：早期阶段压成「序号. 标题」，最近 8 段保留结论与要点，整块超预算时从最早的内容开始裁。
+    const recentStart = Math.max(0, phases.length - minutesContextFullPhases);
+    const rows: string[] = [];
+    const early = phases.slice(0, recentStart);
+    if (early.length) {
+      rows.push(`早期阶段（标题）：${early.map(phase => `${phase.sequence}. ${phase.title || '未命名阶段'}`).join('；')}`);
+    }
+    for (const phase of phases.slice(recentStart)) {
       const points = (phase.points ?? []).map(point => point.text?.trim()).filter(Boolean);
-      return `${phase.sequence}. ${phase.title || '未命名阶段'}（${minutesPhaseRange(phase)}）：${phase.conclusion.trim()}`
-        + (points.length ? `；要点：${points.slice(0, 4).join('；')}` : '');
-    });
-    sections.push(`【本场资料 · 课堂纪要】\n${rows.join('\n')}`);
+      rows.push(`${phase.sequence}. ${phase.title || '未命名阶段'}（${minutesPhaseRange(phase)}）：${phase.conclusion.trim()}`
+        + (points.length ? `；要点：${points.slice(0, 4).join('；')}` : ''));
+    }
+    let body = rows.join('\n');
+    if (Array.from(body).length > minutesContextBudget) {
+      body = Array.from(body).slice(-minutesContextBudget).join('');
+    }
+    sections.push(`【本场资料 · 课堂纪要】\n${body}`);
   } else {
     sections.push('【本场资料 · 课堂纪要】\n目前还没有定稿的阶段纪要。');
   }
@@ -639,6 +655,14 @@ export function buildBotPostMessages(input: BotPostPromptInput): ModelChatMessag
   ];
 }
 
+/**
+ * 主动发文类型配比：累计观点:提问 维持约 3:2（提问数不超过观点的约 2/3，允许第一条就是提问）。
+ * 只约束比例不做终身封顶：长会里观点与提问都能持续产出。
+ */
+export function questionQuotaAllows(share: number, question: number): boolean {
+  return (question + 1) * 3 <= (share + 2) * 2;
+}
+
 function failureReason(error: unknown): string {
   if (error instanceof ChatModelError) {
     if (error.code === 'CHAT_MODEL_TIMEOUT' || error.code === 'CHAT_MODEL_CANCELLED') return '模型响应超时';
@@ -657,6 +681,7 @@ export function createInteractionBot(deps: InteractionBotDeps): InteractionBotAp
   const stream = deps.stream ?? streamQianwenChat;
   const readCredential = deps.readCredential ?? (() => undefined);
   const readCaptions = deps.readCaptions;
+  const readLatestCaptions = deps.readLatestCaptions;
   const readMeetingInfo = deps.readMeetingInfo;
   const readMinutesContext = deps.readMinutesContext;
   const now = deps.now ?? Date.now;
@@ -682,8 +707,11 @@ export function createInteractionBot(deps: InteractionBotDeps): InteractionBotAp
     lastPostAt: number;
     lastQuestionAt: number;
     lastOtherAt: number;
+    /** 本场累计发文数（仅用于观点:提问配比与展示，不再作为终身封顶）。 */
     share: number;
     question: number;
+    /** 最近窗口内已发文记录（滑动窗口限速：任意 postWindowMs 内条数受上限约束）。 */
+    recentPosts: Array<{ kind: 'share' | 'question'; at: number }>;
     deciding: boolean;
     /** 同一累计窗口内已被拒绝的次数：首次失败保留累计重试一次，第二次失败才清零。 */
     rejectedAttempts: number;
@@ -729,22 +757,37 @@ export function createInteractionBot(deps: InteractionBotDeps): InteractionBotAp
     return true;
   }
 
+  function prunePostWindow(state: PostState, at: number) {
+    state.recentPosts = state.recentPosts.filter(item => at - item.at < limits.postWindowMs);
+  }
+
+  function postWindowCounts(state: PostState): { share: number; question: number; total: number } {
+    let share = 0;
+    let question = 0;
+    for (const item of state.recentPosts) {
+      if (item.kind === 'share') share += 1;
+      else question += 1;
+    }
+    return { share, question, total: share + question };
+  }
+
   function ensurePostState(meetingId: string): PostState {
     const existing = postStates.get(meetingId);
     if (existing) return existing;
     const counts = store.botPostCounts(meetingId);
-    const recentPosts = store.recentBotPosts(meetingId, 8);
+    const recentPosts = store.recentBotPosts(meetingId, 50);
     const activity = store.recentBotActivity(meetingId, 12);
     const cursorMs = store.botPostsCoveredUntil(meetingId);
     const restored = counts.total > 0 || cursorMs > 0;
+    const wallNow = now();
     const state: PostState = {
       seeded: false,
       cursorMs,
       recent: [],
       // 重启恢复到已有进度的课堂：开课静默视为已过，决策间隔从恢复时刻重新计，避免立即补发。
-      firstSeenAt: restored ? now() - limits.postFirstDelayMs : 0,
+      firstSeenAt: restored ? wallNow - limits.postFirstDelayMs : 0,
       newChars: 0,
-      lastDecisionAt: restored ? now() : 0,
+      lastDecisionAt: restored ? wallNow : 0,
       lastPostAt: recentPosts.reduce((max, post) => Math.max(max, post.createdAt), 0),
       lastQuestionAt: recentPosts.filter(post => post.kind === 'question')
         .reduce((max, post) => Math.max(max, post.createdAt), 0),
@@ -753,6 +796,10 @@ export function createInteractionBot(deps: InteractionBotDeps): InteractionBotAp
         .reduce((max, item) => Math.max(max, item.createdAt), 0),
       share: counts.share,
       question: counts.question,
+      // 只恢复仍在窗口内的发文时间戳；更早的历史不再占用限额。
+      recentPosts: recentPosts
+        .filter(post => wallNow - post.createdAt < limits.postWindowMs)
+        .map(post => ({ kind: post.kind, at: post.createdAt })),
       deciding: false,
       rejectedAttempts: 0,
     };
@@ -773,12 +820,17 @@ export function createInteractionBot(deps: InteractionBotDeps): InteractionBotAp
     }
   }
 
-  /** 回复提问时带上的「老师最近讲到」定稿上下文（取最近约 1200 字，不再只读本场开头）。 */
+  /** 回复提问时带上的「老师最近讲到」定稿上下文（取最近约 1200 字，按最新字幕倒取，不受开场限制）。 */
   function replyCaptionContext(meetingId: string): string {
-    if (!readCaptions) return '';
+    if (!readCaptions && !readLatestCaptions) return '';
     let segments: CaptionSegment[] = [];
-    try { segments = normalizeCaptionSegments(readCaptions(meetingId, 0, 5_000).segments); }
-    catch { segments = []; }
+    try {
+      const read = readLatestCaptions
+        ? readLatestCaptions(meetingId, 400)
+        : readCaptions?.(meetingId, 0, 5_000).segments ?? [];
+      // 最新接口按时间升序返回；为防上游顺序差异，这里仍交给 normalize 排序。
+      segments = normalizeCaptionSegments(read.slice());
+    } catch { segments = []; }
     if (!segments.length) segments = postStates.get(meetingId)?.recent.slice() ?? [];
     const lines: string[] = [];
     let used = 0;
@@ -1042,7 +1094,6 @@ export function createInteractionBot(deps: InteractionBotDeps): InteractionBotAp
     if (closed) return;
     const current = phaseOf(meetingId);
     if (!current || (current.phase !== 'running' && current.phase !== 'paused')) return;
-    if (store.botSummaryCount(meetingId) >= limits.maxSummariesPerMeeting) return;
     if (!readCaptions) return;
     const conclusion = cleanBotSummary(phase.conclusion);
     if (!conclusion || isBotOutputBlocked(conclusion)) return;
@@ -1066,10 +1117,6 @@ export function createInteractionBot(deps: InteractionBotDeps): InteractionBotAp
     const phaseOk = !!current && (current.phase === 'running' || current.phase === 'paused'
       || (settle && current.phase === 'ended'));
     if (!phaseOk) return;
-    if (store.botSummaryCount(meetingId) >= limits.maxSummariesPerMeeting) {
-      if (settle) summaryStates.delete(meetingId);
-      return;
-    }
     const latest = store.latestBotSummary(meetingId);
     const coveredTo = latest?.toMs ?? 0;
     const latestPhase = state.pending[state.pending.length - 1]!;
@@ -1214,10 +1261,13 @@ export function createInteractionBot(deps: InteractionBotDeps): InteractionBotAp
       });
       if (!validation.ok) { outcome = 'retry'; log('bot_post_rejected', { meetingId, reason: validation.reason }); return; }
       const post = validation.post;
-      // 生成期间门禁可能已过时（时间推进、达到上限、课间 / 结束），落库前复核。
+      // 生成期间门禁可能已过时（时间推进、窗口限额、课间 / 结束），落库前复核。
       const after = now();
-      if (state.share + state.question >= limits.maxPostsPerMeeting) {
-        log('bot_post_skipped', { meetingId, reason: 'limit' });
+      prunePostWindow(state, after);
+      const window = postWindowCounts(state);
+      if (window.total >= limits.maxPostsPerWindow) {
+        outcome = 'retry';
+        log('bot_post_skipped', { meetingId, reason: 'window_limit' });
         return;
       }
       if (state.lastPostAt && after - state.lastPostAt < limits.postMinIntervalMs) {
@@ -1225,15 +1275,16 @@ export function createInteractionBot(deps: InteractionBotDeps): InteractionBotAp
         log('bot_post_skipped', { meetingId, reason: 'interval' });
         return;
       }
-      if (post.kind === 'share' && state.share >= limits.maxSharesPerMeeting) {
+      if (post.kind === 'share' && window.share >= limits.maxSharesPerWindow) {
         outcome = 'retry';
-        log('bot_post_skipped', { meetingId, reason: 'share_limit' });
+        log('bot_post_skipped', { meetingId, reason: 'share_window_limit' });
         return;
       }
-      if (post.kind === 'question' && (state.question >= limits.maxQuestionsPerMeeting
+      if (post.kind === 'question' && (window.question >= limits.maxQuestionsPerWindow
+        || !questionQuotaAllows(state.share, state.question)
         || (state.lastQuestionAt && after - state.lastQuestionAt < limits.postQuestionMinIntervalMs))) {
         outcome = 'retry';
-        log('bot_post_skipped', { meetingId, reason: 'question_limit' });
+        log('bot_post_skipped', { meetingId, reason: 'question_window_limit' });
         return;
       }
       const saved = store.saveBotPost({
@@ -1243,6 +1294,8 @@ export function createInteractionBot(deps: InteractionBotDeps): InteractionBotAp
       if (!saved) { outcome = 'retry'; log('bot_post_rejected', { meetingId, reason: 'duplicate' }); return; }
       outcome = 'saved';
       state.lastPostAt = after;
+      state.recentPosts.push({ kind: post.kind, at: after });
+      prunePostWindow(state, after);
       if (post.kind === 'share') state.share += 1;
       else { state.question += 1; state.lastQuestionAt = after; }
       log('bot_post_saved', {
@@ -1272,7 +1325,7 @@ export function createInteractionBot(deps: InteractionBotDeps): InteractionBotAp
     }
   }
 
-  /** 确定性门禁（不花模型）：阶段 / 开课静默 / 决策节奏 / 发文间隔 / 冷却 / 上限 / 并发。 */
+  /** 确定性门禁（不花模型）：阶段 / 开课静默 / 决策节奏 / 发文间隔 / 冷却 / 窗口限额 / 并发。 */
   async function maybePost(meetingId: string, state: PostState) {
     if (closed || !readCaptions || state.deciding) return;
     if ((meetingWork.get(meetingId) ?? 0) > 0) return;
@@ -1280,15 +1333,18 @@ export function createInteractionBot(deps: InteractionBotDeps): InteractionBotAp
     const current = phaseOf(meetingId);
     if (!current || current.phase !== 'running') return;
     const at = now();
+    prunePostWindow(state, at);
     if (!state.firstSeenAt || at - state.firstSeenAt < limits.postFirstDelayMs) return;
-    if (state.share + state.question >= limits.maxPostsPerMeeting) return;
+    const window = postWindowCounts(state);
+    if (window.total >= limits.maxPostsPerWindow) return;
     if (state.newChars < limits.postMinNewChars) return;
     if (state.lastDecisionAt && at - state.lastDecisionAt < limits.postDecisionMinIntervalMs) return;
     if (state.lastPostAt && at - state.lastPostAt < limits.postMinIntervalMs) return;
     if (state.lastOtherAt && at - state.lastOtherAt < limits.postCooldownAfterOtherMs) return;
     const allowedKinds: Array<'share' | 'question'> = [];
-    if (state.share < limits.maxSharesPerMeeting) allowedKinds.push('share');
-    if (state.question < limits.maxQuestionsPerMeeting
+    if (window.share < limits.maxSharesPerWindow) allowedKinds.push('share');
+    if (window.question < limits.maxQuestionsPerWindow
+      && questionQuotaAllows(state.share, state.question)
       && (!state.lastQuestionAt || at - state.lastQuestionAt >= limits.postQuestionMinIntervalMs)) {
       allowedKinds.push('question');
     }
@@ -1351,7 +1407,12 @@ export function createInteractionBot(deps: InteractionBotDeps): InteractionBotAp
       if (phaseOf(meetingId)?.phase !== 'running') return;
       if ((!isQuestionIntent(resolved.text) && !isAssistantRequest(resolved.text)) || isReflectionHidden(resolved.text)) return;
       if (store.hasBotReply(meetingId, resolved.id) && !canRetryFailedReply(meetingId, resolved.id)) return;
-      if (store.botReplyCount(meetingId) >= limits.maxRepliesPerMeeting) return;
+      if (store.botReplyCount(meetingId) >= limits.maxRepliesPerMeeting) {
+        // 到顶不静默：写入失败原因，手机端能如实显示未回复，而非一直等待。
+        log('bot_reply_skipped', { meetingId, questionId: resolved.id, reason: 'limit' });
+        recordFailure(meetingId, resolved, botDefaultName, '本场鲁宝宝回复次数已达上限。');
+        return;
+      }
       const key = `${meetingId}:${resolved.id}`;
       if (pending.has(key)) return;
       if (pending.size >= limits.maxPending) { log('bot_queue_full', { meetingId }); return; }

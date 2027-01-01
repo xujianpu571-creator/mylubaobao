@@ -287,23 +287,26 @@ test('single-meeting reply count stops new generations', async t => {
   // 旧设置里的关闭标记不再生效；默认参与并回复。
   store.setBotSettings(running.id, { enabled: false, replyEnabled: false });
   const { stream, calls } = fakeStream('好的，明白了');
-  // 默认上限已扩容到 200 / 120 / 8；这里注入小上限验证「单场上限仍会拦住新回复」的逻辑本身。
-  assert.equal(botLimits.maxRepliesPerMeeting, 200, '单场回复上限默认 200 条（百人同问）');
+  // 默认上限已扩容到 1000 / 120 / 8（2027-01-01 取消 200 条终身停回）；这里注入小上限验证「单场上限仍会拦住新回复」的逻辑本身。
+  assert.equal(botLimits.maxRepliesPerMeeting, 1000, '单场回复安全阀默认 1000 条，长会不再在 200 条停回');
   assert.equal(botLimits.maxPending, 120, '在途+排队上限默认 120');
   assert.equal(botLimits.replyConcurrency, 8, '回复并发默认 8（真实并发由模型路由通道池兜底）');
   const bot = createInteractionBot({
     store, stream, readCredential: () => 'sk-test', limits: { ...botLimits, maxRepliesPerMeeting: 3, maxPending: 20 },
   });
   t.after(() => bot.shutdown());
+  const asked: string[] = [];
   for (let index = 1; index <= 4; index += 1) {
     const question = store.submit(running.id, 'p-one', `m-${index}`, `第 ${index} 个问题是什么？`, undefined, '张三');
+    asked.push(question.id);
     bot.onQuestionSubmitted(running.id, question);
     // 逐个等回复落库，确认第 4 条被单场上限拦住。
     if (index <= 3) await waitFor(() => store.hasBotReply(running.id, question.id));
   }
   await new Promise(resolve => setTimeout(resolve, 30));
-  assert.equal(store.botReplyCount(running.id), 3, '单场上限拦住后续回复');
+  assert.equal(store.botReplyCount(running.id), 4, '3 条完成 + 第 4 条写入上限失败记录');
   assert.equal(calls.length, 3);
+  assert.equal(store.botReplyStatus(running.id, asked[3]!), 'failed', '到顶不再静默丢弃，写入失败原因供手机端显示');
 });
 
 test('bot output cleaning strips markdown, labels and line breaks and caps length', () => {
@@ -407,6 +410,21 @@ test('本场资料注入：主题、进度、阶段纪要、实时要点、成�
   });
   assert.match(empty[1]?.content as string, /【本场资料 · 课堂纪要】\n目前还没有定稿的阶段纪要。/);
   assert.doesNotMatch(empty[1]?.content as string, /当前实时要点|成文总结/);
+});
+
+test('长会记忆：纪要上下文保留早期阶段标题 + 最近 8 段全文，总长受限不再「只记得最近」', () => {
+  const phases = Array.from({ length: 20 }, (_, index) => ({
+    sequence: index + 1, startMs: index * 120_000, endMs: (index + 1) * 120_000,
+    title: `主题${index + 1}`, conclusion: `第${index + 1}段的结论内容。`, points: [],
+  }));
+  const messages = buildBotReplyMessages({
+    botName: '鲁宝宝', topic: '长课', phase: 'running', question: '前面都讲了什么？', minutes: { phases },
+  });
+  const user = messages[1]?.content as string;
+  assert.match(user, /早期阶段（标题）：1\. 主题1；2\. 主题2；/, '早期阶段以标题形式保留，不再整段丢弃');
+  assert.match(user, /13\. 主题13（[\s\S]*?）：第13段的结论内容。/, '最近 8 段保留结论全文');
+  assert.doesNotMatch(user, /1\. 主题1（/, '早期阶段不再展开全文');
+  assert.ok(user.length < 6_000, '上下文总长受预算约束');
 });
 
 test('鲁宝宝回答时读取主题/演讲人/进度与纪要；欢迎进讲台展示但不进手机消息流', async t => {
@@ -614,23 +632,25 @@ test('stage summaries wait for a meaningful batch, then synthesize them with the
   hooks.onMinutesPhase(paused.id, phase(8, 720_000, 960_000, '   '));
   assert.equal(store.botSummaryCount(paused.id), 3);
 
-  // 每场上限：写满后新阶段不再调用模型。
-  for (let index = store.botSummaryCount(paused.id); index < botLimits.maxSummariesPerMeeting; index += 1) {
+  // 2027-01-01 取消每场 12 条终身上限：写满 12 条后，满足节奏门槛的新阶段仍继续小结。
+  for (let index = store.botSummaryCount(paused.id); index < 12; index += 1) {
     assert.equal(store.saveBotSummary({
       meetingId: paused.id, authorName: '鲁宝宝', text: `阶段小结 ${index + 1}`, fromMs: index, toMs: 1_000_000 + index,
     }), true);
   }
-  const callsAtCap = calls.length;
-  addCaption(960_000); addCaption(1_000_000); addCaption(1_040_000); addCaption(1_080_000);
-  hooks.onMinutesPhase(paused.id, phase(9, 960_000, 1_100_000, '达到上限后的阶段不再小结。'));
-  assert.equal(calls.length, callsAtCap);
-  assert.equal(store.botSummaryCount(paused.id), botLimits.maxSummariesPerMeeting);
+  const callsBeforeOverCap = calls.length;
+  addCaption(1_020_000, 60); addCaption(1_040_000, 60);
+  addCaption(1_080_000, 60); addCaption(1_090_000, 60);
+  hooks.onMinutesPhase(paused.id, phase(9, 960_000, 1_100_000, '超过 12 条后的阶段仍会继续小结。'));
+  await waitFor(() => store.botSummaryCount(paused.id) === 13);
+  assert.equal(calls.length, callsBeforeOverCap + 1, '不再有每场 12 条终身封顶');
 
   // 结束后不再小结。
   const resumed = apply(paused, { action: 'resume' });
   const ended = apply(resumed, { action: 'end' });
+  const callsAtEnd = calls.length;
   hooks.onMinutesPhase(ended.id, phase(10, 1_100_000, 1_500_000, '结束后的阶段不再发声。'));
-  assert.equal(calls.length, callsAtCap);
+  assert.equal(calls.length, callsAtEnd);
 });
 
 test('summary model failures stay silent, keep no fake summary, and back off before retrying', async t => {
@@ -1001,77 +1021,71 @@ test('主动提问间隔 240 秒：不足时本轮只允许观点，提问被拒
   assert.equal(store.readBotPosts(running.id)[1]?.kind, 'share');
 });
 
-test('主动发文上限：写满 share 6 条后只允许提问，写满总数 10 条后不再决策', async t => {
-  const first = open(t);
-  const running = first.apply(first.meetings.getCurrent(), { action: 'start' });
+test('主动发文滑动窗口：历史 10 条不再封顶，窗口内满 2 条暂停、滑窗后继续', async t => {
+  const { meetings, store, apply } = open(t);
+  const running = apply(meetings.getCurrent(), { action: 'start' });
+  // 旧规则会在 6 条观点 + 4 条提问后永久停发；这里预置同样的历史（store 时间 2_000）。
   for (let index = 0; index < 6; index += 1) {
-    assert.equal(first.store.saveBotPost({
+    assert.equal(store.saveBotPost({
       meetingId: running.id, kind: 'share', authorName: '鲁宝宝', text: `历史观点 ${index + 1}`,
       evidence: [{ quote: `第 ${index + 1} 句`, startMs: index * 100, endMs: index * 100 + 50, segmentIds: [`old-${index}`] }],
       coveredFromMs: 0, coveredToMs: index + 1,
     }), true);
   }
-  let at = 200_000;
-  const captions = captionStore();
-  const replies = [shareReply('老师刚讲的通分，我理解是统一分数单位。', '异分母分数相加要先通分'),
-    questionReply('为什么要把分母化成相同分数？', '把分母化成相同的分数')];
+  for (let index = 0; index < 4; index += 1) {
+    assert.equal(store.saveBotPost({
+      meetingId: running.id, kind: 'question', authorName: '鲁宝宝', text: `历史提问 ${index + 1}`,
+      evidence: [{ quote: `问 ${index + 1} 句`, startMs: index * 100, endMs: index * 100 + 50, segmentIds: [`old-q-${index}`] }],
+      coveredFromMs: 0, coveredToMs: index + 1,
+    }), true);
+  }
+  const startWall = 2_000 + 30 * 60_000;
+  let at = startWall;
+  const captions = captionStore();  const replies = [
+    shareReply('老师刚讲的通分，我理解是统一分数单位。', '异分母分数相加要先通分'),
+    shareReply('老师讲的约分，我理解是分子分母同时除以公因数。', '分子分母同时除以公因数'),
+    questionReply('为什么要把分母化成相同分数？', '把分母化成相同的分数'),
+  ];
   const { stream, calls } = fakeStream(() => replies.shift() ?? '{"post":false}');
   const bot = createInteractionBot({
-    store: first.store, stream, readCredential: () => 'sk-test', now: () => at, readCaptions: captions.readCaptions,
+    store, stream, readCredential: () => 'sk-test', now: () => at, readCaptions: captions.readCaptions,
   });
   t.after(() => bot.shutdown());
+
+  // 首次回调建立调度状态（重启用决策间隔从此刻起计，不立即补发）。
   captions.push('异分母分数相加要先通分' + '的'.repeat(190), 10_000);
   bot.onCaptionFinalized(running.id);
   await pause(20);
-  at = 261_000;
-  captions.push('把分母化成相同的分数');
-  bot.onCaptionFinalized(running.id);
-  await waitFor(() => calls.length === 1);
-  await pause(30);
-  assert.equal((calls[0]![1]!.content as string).includes('本轮可发类型：question（提问）\n'), true, 'share 已满，只允许 question');
-  assert.deepEqual(first.store.botPostCounts(running.id), { total: 6, share: 6, question: 0 },
-    '模型给 share 被类型许可拒绝');
+  assert.equal(calls.length, 0, '恢复后不立即补发');
 
-  at = 322_000;
-  captions.push('再补一句' + '讲'.repeat(200));
+  // 61 秒后：历史 10 条已滑出 10 分钟窗口，第 11 条观点正常发出。
+  const t0 = startWall + 61_000;
+  at = t0;
+  captions.push('分子分母同时除以公因数' + '的'.repeat(190));
   bot.onCaptionFinalized(running.id);
-  await waitFor(() => first.store.botPostCounts(running.id).total === 7);
-  assert.deepEqual(first.store.botPostCounts(running.id), { total: 7, share: 6, question: 1 });
+  await waitFor(() => store.botPostCounts(running.id).total === 11);
+  assert.deepEqual(store.botPostCounts(running.id), { total: 11, share: 7, question: 4 });
 
-  // 总数写满 10 条（6 share + 4 question）：之后不再调用模型。
-  const second = open(t);
-  const secondRunning = second.apply(second.meetings.getCurrent(), { action: 'start' });
-  for (let index = 0; index < 6; index += 1) {
-    second.store.saveBotPost({
-      meetingId: secondRunning.id, kind: 'share', authorName: '鲁宝宝', text: `历史观点 ${index + 1}`,
-      evidence: [{ quote: `第 ${index + 1} 句`, startMs: index * 100, endMs: index * 100 + 50, segmentIds: [`old-${index}`] }],
-      coveredFromMs: 0, coveredToMs: index + 1,
-    });
-  }
-  for (let index = 0; index < 4; index += 1) {
-    second.store.saveBotPost({
-      meetingId: secondRunning.id, kind: 'question', authorName: '鲁宝宝', text: `历史提问 ${index + 1}`,
-      evidence: [{ quote: `问 ${index + 1} 句`, startMs: index * 100, endMs: index * 100 + 50, segmentIds: [`old-q-${index}`] }],
-      coveredFromMs: 0, coveredToMs: index + 1,
-    });
-  }
-  let secondAt = 400_000;
-  const secondCaptions = captionStore();
-  const secondStream = fakeStream('{"post":false}');
-  const secondBot = createInteractionBot({
-    store: second.store, stream: secondStream.stream, readCredential: () => 'sk-test',
-    now: () => secondAt, readCaptions: secondCaptions.readCaptions,
-  });
-  t.after(() => secondBot.shutdown());
-  secondCaptions.push('新的一段讲课内容' + '讲'.repeat(190), 10_000);
-  secondBot.onCaptionFinalized(secondRunning.id);
-  await pause(20);
-  secondAt = 461_000;
-  secondCaptions.push('再讲一句');
-  secondBot.onCaptionFinalized(secondRunning.id);
+  // 窗口内第 2 条（距首条 150 秒，仍在 10 分钟窗口内）。
+  at = t0 + 150_000;
+  captions.push('把分母化成相同的分数' + '的'.repeat(190));
+  bot.onCaptionFinalized(running.id);
+  await waitFor(() => store.botPostCounts(running.id).total === 12);
+
+  // 窗口内已满 2 条：新内容到来也不调用模型（不再叠加发第 3 条）。
+  at = t0 + 300_000;
+  captions.push('再讲一段新的内容' + '的'.repeat(190));
+  bot.onCaptionFinalized(running.id);
   await pause(30);
-  assert.equal(secondStream.calls.length, 0);
-  assert.equal(second.store.botPostCounts(secondRunning.id).total, 10);
+  assert.equal(calls.length, 2);
+  assert.equal(store.botPostCounts(running.id).total, 12, '窗口内已满 2 条，暂停决策');
+
+  // 窗口滑过（首条滑出 10 分钟）：新定稿到来后继续发文，不再终身停发。
+  at = t0 + 10 * 60_000 + 1_000;
+  captions.push('继续讲课补充一句' + '的'.repeat(190));
+  bot.onCaptionFinalized(running.id);
+  await waitFor(() => store.botPostCounts(running.id).total === 13);
+  assert.deepEqual(store.botPostCounts(running.id), { total: 13, share: 8, question: 5 });
 });
 
 test('主动发文在课间不决策、在途被中止、结束后停止', async t => {

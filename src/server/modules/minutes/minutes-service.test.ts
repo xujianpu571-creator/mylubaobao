@@ -219,5 +219,5 @@ test('收尾候选与导语校验：布置类候选句、原话逐字、行动�
   assert.equal(summaryHasHead(merged), true);
   assert.equal(summaryHasHead(buildProvisionalSummary([phase], 123)), false);
   assert.equal(phaseDigestText([phase]), '【约分的方法】用最大公因数同时约去分子分母。');
-  assert.equal(resolveMinutesPolicy().maxPhasesPerMeeting, 48);
+  assert.equal(resolveMinutesPolicy().maxPhasesPerMeeting, 240, '阶段安全阀提到 240，正常长会不会触顶；触顶后并入最后一段');
 });

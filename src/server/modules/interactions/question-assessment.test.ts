@@ -201,6 +201,43 @@ test('unassessedQuestionGroups returns only the earliest representative per text
   assert.deepEqual(questions.unassessedQuestionGroups(0, 20), []);
 });
 
+test('assessor 不再按创建后 2 小时过期：跟随会议生命周期（上课 / 课间可取，结束后停止）', async t => {
+  const { db, questions, meetingId } = open(t);
+  const meetings = createMeetingStore(db, () => false, () => 1_000);
+  const snapshot = meetings.getCurrent();
+  const apply = (action: Action) => meetings.applyCommand(snapshot.id, {
+    ...action, expectedRevision: meetings.getCurrent().revision, requestId: randomUUID(),
+  });
+  questions.submit(meetingId, 'p1', 'c1', '为什么先通分？');
+  assert.equal(questions.unassessedQuestionGroups(0, 20).length, 1);
+
+  // 超长会议：创建 2 小时后仍会被评估（assessor 默认不传时间窗，since = 0）。
+  let seenSince = -1;
+  const store: AssessmentStore = {
+    unassessedQuestionGroups: since => {
+      seenSince = since;
+      return [{ meetingId, questionId: 'q1', sequence: 1, text: '为什么先通分？', topic: '' }];
+    },
+    saveQuestionAssessment: () => undefined,
+  };
+  const fake = replyStream(JSON.stringify([{ id: 1, intent: 'question', value: 70, topic: '通分', reason: '具体可答' }]));
+  const assessor = createQuestionAssessor({
+    store, stream: fake.stream, readCredential: () => 'key', now: () => 3 * 60 * 60 * 1000, intervalMs: 60_000,
+  });
+  try {
+    await assessor.tick();
+    assert.equal(seenSince, 0, '不再按 2 小时创建时间窗截断');
+    assert.equal(fake.calls(), 1);
+  } finally { assessor.shutdown(); }
+
+  // 课间（paused）仍可评估；结束（ended）后不再进入评估队列。
+  apply({ action: 'pause' });
+  assert.equal(questions.unassessedQuestionGroups(0, 20).length, 1);
+  apply({ action: 'resume' });
+  apply({ action: 'end' });
+  assert.equal(questions.unassessedQuestionGroups(0, 20).length, 0);
+});
+
 test('assessor marks a retried failure with the :r1 promptVersion and keeps successes at base version', async () => {
   const retryItems: PendingAssessmentQuestion[] = [
     { meetingId: 'm1', questionId: 'q1', sequence: 1, text: '为什么先通分？', topic: '', retry: true },

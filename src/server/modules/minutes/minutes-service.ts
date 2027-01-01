@@ -49,6 +49,8 @@ export type { MinutesPolicy };
 type Dependencies = {
   readMeeting: (id: string) => { phase: MeetingPhase } | null;
   readCaptions: (id: string, afterEndMs: number, limit: number) => { segments: CaptionSegment[]; incomplete: boolean };
+  /** 读取最新定稿字幕（按时间升序返回最近 limit 条）；不注入时退回 readCaptions 从头取，超长会议会丢后段。 */
+  readLatestCaptions?: (id: string, limit: number) => CaptionSegment[];
   /** 当前未定稿逐字稿，用于零定稿场景的自动启用与内容兜底。 */
   readPartial?: (id: string) => CaptionSegment | null;
   getProvider?: (id: string) => ProviderConfiguration | undefined;
@@ -402,7 +404,7 @@ function errorMessage(error: unknown) {
 }
 
 export function createMinutesService(db: DatabaseSync, {
-  readMeeting, readCaptions, readPartial, stream, summaryStream, readCredential, now = Date.now, onPhase, log, correctionStats,
+  readMeeting, readCaptions, readLatestCaptions, readPartial, stream, summaryStream, readCredential, now = Date.now, onPhase, log, correctionStats,
   readMeetingContext, timings: policyOverrides,
 }: Dependencies) {
   db.exec(readFileSync(new URL('../../db/migrations/013-minutes.sql', import.meta.url), 'utf8'));
@@ -651,12 +653,33 @@ export function createMinutesService(db: DatabaseSync, {
     };
   }
 
+  /** 阶段落库（新段追加）；触顶后不丢内容，由 mergePhaseOverflow 并入最后一段。 */
   function savePhase(id: string, phase: MinutesPhase): boolean {
     const existing = phasesOf(id);
     if (existing.length >= policy.maxPhasesPerMeeting) return false;
     if (existing.some(item => item.sequence === phase.sequence)) return false;
     insertPhaseStmt.run(id, phase.sequence, phase.startMs, phase.endMs, JSON.stringify(phase), now());
     return true;
+  }
+
+  /**
+   * 安全阀：阶段数达到 maxPhasesPerMeeting 后把新窗口的结论并入最后一段（延长 endMs、追加结论与要点），
+   * 实时草稿、游标与后续整理继续推进，会议再长也不会冻结。
+   */
+  function mergePhaseOverflow(id: string, last: MinutesPhase, next: MinutesPhase): MinutesPhase {
+    const joined = `${last.conclusion}；${next.conclusion}`;
+    const conclusionChars = Array.from(joined);
+    const conclusion = conclusionChars.length <= 360 ? joined : conclusionChars.slice(-360).join('');
+    const points = [...last.points, ...next.points].slice(-10);
+    const merged: MinutesPhase = {
+      ...last,
+      endMs: Math.max(last.endMs, next.endMs),
+      conclusion,
+      points,
+      ...(next.quote ? { quote: next.quote, quoteAt: next.quoteAt } : {}),
+    };
+    insertPhaseStmt.run(id, merged.sequence, merged.startMs, merged.endMs, JSON.stringify(merged), now());
+    return merged;
   }
 
   function logPhaseFailure(id: string, error: unknown) {
@@ -1266,20 +1289,30 @@ export function createMinutesService(db: DatabaseSync, {
       throw new Error('实时纪要未能整理出有效内容。');
     }
     const existing = phasesOf(id);
-    if (existing.length >= policy.maxPhasesPerMeeting) return 'deferred';
+    const overflow = existing.length >= policy.maxPhasesPerMeeting;
     // 主题切段：模型标出 splitAtMs 时只把切换前的字幕归入本段，切换后的留给下一段。
     let windowSegments = pending.window;
     if (payload?.splitAtMs !== undefined) {
       const before = pending.window.filter(segment => segment.startMs < payload.splitAtMs!);
       if (before.length) windowSegments = before;
     }
-    const sequence = Math.max(0, ...existing.map(item => item.sequence)) + 1;
     const state = ensurePhaseState(id);
-    const startMs = existing.length ? state.covered_to_ms : windowSegments[0]!.startMs;
+    const lastExisting = existing.at(-1);
+    const overflowMerge = overflow && !!lastExisting;
+    const sequence = overflowMerge ? lastExisting.sequence : Math.max(0, ...existing.map(item => item.sequence)) + 1;
+    const startMs = overflowMerge ? lastExisting.startMs
+      : (existing.length ? state.covered_to_ms : windowSegments[0]!.startMs);
     const endMs = windowSegments.at(-1)!.endMs;
-    const phase = liveDraftToPhase(payload, sequence, startMs, endMs);
-    if (!phase) throw new Error('实时纪要未能整理出有效内容。');
-    if (!savePhase(id, phase)) throw new Error('阶段未能保存（编号冲突或已达上限）。');
+    const drafted = liveDraftToPhase(payload, sequence, startMs, endMs);
+    if (!drafted) throw new Error('实时纪要未能整理出有效内容。');
+    let phase: MinutesPhase = drafted;
+    if (overflowMerge) {
+      // 触顶后不再冻结：把本窗口结论并入最后一段并继续推进游标 / 草稿。
+      phase = mergePhaseOverflow(id, lastExisting, drafted);
+      log?.('minutes.phase.merged', { meetingId: id, sequence: phase.sequence, limit: policy.maxPhasesPerMeeting });
+    } else if (!savePhase(id, phase)) {
+      throw new Error('阶段未能保存（编号冲突或已达上限）。');
+    }
     pruneSkipsOverlapping(id, phase.startMs, phase.endMs);
     advanceCursor(id, windowSegments);
     // 归档瞬间保留上一版实时总结：直到下一窗口的新草稿落库再替换，避免讲台上总结闪空。
@@ -1405,7 +1438,6 @@ export function createMinutesService(db: DatabaseSync, {
     if (!readCredential?.()) return;
     const saved = row(id);
     if (!saved?.provider_id) return;
-    if (phasesOf(id).length >= policy.maxPhasesPerMeeting) return;
     const pending = phasePendingOf(id);
     const nowMs = now();
     const draft = ensureDraftRow(id);
@@ -1714,7 +1746,9 @@ export function createMinutesService(db: DatabaseSync, {
   async function runSummaryHead(
     id: string, phases: MinutesPhase[], base: MeetingMinutesVersion, signal: AbortSignal,
   ) {
-    const all = readCaptions(id, 0, 5_000).segments.filter(segment => segment.text.trim());
+    // 收尾只依赖最近内容（收尾原话 / 布置候选）：按最新字幕取，长会不会被「从头 LIMIT」截掉后段。
+    const all = (readLatestCaptions ? readLatestCaptions(id, 800) : readCaptions(id, 0, 5_000).segments)
+      .filter(segment => segment.text.trim());
     const tail = collectClosingTail(all, policy.summaryClosingChars);
     const candidates = collectClosingCandidates(all, policy.closingCandidatesLimit);
     const quotePool = [
@@ -1903,7 +1937,7 @@ export function createMinutesService(db: DatabaseSync, {
    */
   async function summarizeWholeMeeting(id: string, signal: AbortSignal): Promise<boolean> {
     if (!summaryStream || closed) return false;
-    const all = readCaptions(id, 0, 5_000).segments.filter(segment => segment.text.trim());
+    const all = readCaptions(id, 0, 20_000).segments.filter(segment => segment.text.trim());
     if (!all.length) return false;
     const totalChars = all.reduce((sum, segment) => sum + segment.text.trim().length, 0);
     const maxChunks = 6;
@@ -1976,7 +2010,6 @@ export function createMinutesService(db: DatabaseSync, {
     for (let round = 0; round < 3 && !signal.aborted && !closed; round += 1) {
       const pending = phasePendingOf(id);
       if (!pending.window.length || !pending.windowChars) break;
-      if (phasesOf(id).length >= policy.maxPhasesPerMeeting) break;
       try {
         const result = await finalizeLivePhase(id, pending, signal, { force: true });
         if (result === 'deferred') break;
@@ -2069,7 +2102,6 @@ export function createMinutesService(db: DatabaseSync, {
     if (phase !== 'running' && phase !== 'paused') return false;
     const saved = row(id);
     if (!saved?.provider_id) return false;
-    if (phasesOf(id).length >= policy.maxPhasesPerMeeting) return false;
     return liveJobs.has(id) || finalizeJobs.has(id);
   }
 

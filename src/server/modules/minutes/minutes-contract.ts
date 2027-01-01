@@ -30,6 +30,7 @@ export type MinutesPolicy = {
   /** 上下文与费用安全信封：未覆盖窗口到线强制检查。 */
   openHardChars: number;
   maxOpenMs: number;
+  /** 安全阀：只在极端长会触顶；2027-01-01 由 48 提到 240，且触顶后不再冻结，改为把新内容并入最后一段继续整理。 */
   maxPhasesPerMeeting: number;
   requestTimeoutMs: number;
   summaryTimeoutMs: number;
@@ -98,7 +99,7 @@ export const defaultMinutesPolicy: MinutesPolicy = {
   nextCheckDefault: { afterMs: 120_000, afterChars: 400 },
   openHardChars: 1_400,
   maxOpenMs: 360_000,
-  maxPhasesPerMeeting: 48,
+  maxPhasesPerMeeting: 240,
   requestTimeoutMs: 20_000,
   summaryTimeoutMs: 15_000,
   summaryFastRetryMs: 3_000,

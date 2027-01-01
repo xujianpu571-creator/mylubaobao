@@ -193,6 +193,8 @@ export function createCaptionService(db: DatabaseSync, {
   const readLast = db.prepare(selectSegment + ' ORDER BY start_ms DESC LIMIT 1');
   const readAll = db.prepare(selectSegment + ' ORDER BY start_ms');
   const readAfter = db.prepare(selectSegment + ' AND start_ms >= ? ORDER BY start_ms LIMIT ?');
+  // 最新 N 条定稿（按时间升序返回）：长会上下文取最近内容，不受最早 5000 条截断影响。
+  const readLatestRows = db.prepare(selectSegment + ' ORDER BY start_ms DESC, end_ms DESC LIMIT ?');
   // 纠错上下文：最近若干句定稿，供语义消歧。
   const readContext = db.prepare('SELECT COALESCE(corrected_text, text) AS text FROM meeting_caption_segments WHERE meeting_id = ? ORDER BY start_ms DESC LIMIT ?');
   const hasFinalized = db.prepare('SELECT 1 FROM meeting_caption_segments WHERE meeting_id = ? LIMIT 1');
@@ -795,6 +797,11 @@ export function createCaptionService(db: DatabaseSync, {
       const track = readTrack.get(id) as Track | undefined;
       const segments = readAfter.all(id, afterEndMs, limit) as unknown as CaptionSegment[];
       return { segments, incomplete: !!track && (scope === 'archive' ? archiveIncomplete(track) : track.incomplete === 1) };
+    },
+    /** 按时间升序返回本场最新 limit 条定稿字幕（长会取上下文用，避免从头 LIMIT 截断丢掉后段）。 */
+    readLatest(id: string, limit: number): CaptionSegment[] {
+      const safe = Math.min(Math.max(1, Math.floor(limit)), 20_000);
+      return (readLatestRows.all(id, safe) as unknown as CaptionSegment[]).reverse();
     },
     shutdown() {
       closed = true;

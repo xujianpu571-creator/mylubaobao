@@ -316,7 +316,9 @@ export function createInteractionStore(db: DatabaseSync, now = Date.now) {
       ) AS retry
     FROM interaction_questions q
     JOIN meetings m ON m.id = q.meeting_id
-    WHERE q.created_at >= $since AND is_question_intent(q.text) = 1
+    WHERE q.created_at >= $since
+      AND COALESCE(json_extract(m.state, '$.phase'), '') IN ('running', 'paused')
+      AND is_question_intent(q.text) = 1
       AND q.sequence = (
         SELECT MIN(q2.sequence) FROM interaction_questions q2
         WHERE q2.meeting_id = q.meeting_id AND is_question_intent(q2.text) = 1

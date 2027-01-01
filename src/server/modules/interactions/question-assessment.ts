@@ -44,9 +44,10 @@ export interface AssessmentDeps {
   readCredential?: () => string | undefined;
   now?: () => number;
   log?: (event: string, detail: Record<string, unknown>) => void;
-  /** 轮询间隔、每批条数、只评估该时间窗内创建的发言，均可注入便于测试。 */
+  /** 轮询间隔、每批条数与超时，均可注入便于测试。 */
   intervalMs?: number;
   batchSize?: number;
+  /** 可选的最长回溯窗口（仅测试 / 特殊部署用）；缺省不按创建时间过期，跟随当前上课 / 课间会议生命周期。 */
   windowMs?: number;
   timeoutMs?: number;
 }
@@ -124,7 +125,6 @@ export function createQuestionAssessor(deps: AssessmentDeps) {
   const log = deps.log ?? (() => undefined);
   const intervalMs = deps.intervalMs ?? 10_000;
   const batchSize = deps.batchSize ?? 20;
-  const windowMs = deps.windowMs ?? 2 * 60 * 60 * 1000;
   const timeoutMs = deps.timeoutMs ?? 15_000;
   const model = aiCapabilities.bot.model;
   const lifecycle = new AbortController();
@@ -165,7 +165,9 @@ export function createQuestionAssessor(deps: AssessmentDeps) {
     if (closed || running) return;
     const credential = readCredential();
     if (!credential) return;
-    const pending = store.unassessedQuestionGroups(now() - windowMs, batchSize);
+    // 不再按「创建后 2 小时」过期：超长会议全程有效；只评估仍在进行（上课 / 课间）的会议，结束即停。
+    const since = deps.windowMs === undefined ? 0 : now() - deps.windowMs;
+    const pending = store.unassessedQuestionGroups(since, batchSize);
     if (!pending.length) return;
     running = true;
     try {

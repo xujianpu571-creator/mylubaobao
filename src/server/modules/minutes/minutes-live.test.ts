@@ -931,6 +931,45 @@ test('主题驱动切段：模型标出 topicShift 时只在切换点前定稿�
     '切换后的字幕留在待整理窗口');
 });
 
+test('阶段安全阀：达到 maxPhasesPerMeeting 后新内容并入最后一段，不再冻结实时整理', async t => {
+  let call = 0;
+  const f = setup(t, {
+    timings: {
+      maxPhasesPerMeeting: 1, finalizeChars: 30, silenceFinalizeMs: 10_000, draftDebounceMs: 0,
+      draftMaxIntervalMs: 30, draftMinIntervalMs: 0, draftTriggerChars: 5, draftBackoffMs: [20],
+      phaseHardChars: 30, phaseHardSpanMs: 10_000,
+    },
+    draftLines: () => {
+      call += 1;
+      return [
+        JSON.stringify({ title: call === 1 ? '第一段：样衣检查' : '第二段：尺码反馈' }),
+        JSON.stringify({ conclusion: call === 1 ? '检查领口袖口针脚。' : '周五提交反馈时请把尺码数量写清楚。' }),
+        JSON.stringify({ done: true }),
+      ];
+    },
+  });
+  f.enable();
+  f.caption(sampleText.slice(0, 40), 0, 1_000);
+  await waitFor(() => f.minutes.readPhases(f.id).length === 1);
+  assert.equal(f.minutes.readPhases(f.id)[0]!.title, '第一段：样衣检查');
+
+  // 第二个窗口触顶：不冻结、不丢新内容，并入最后一段并延长 endMs。
+  f.caption('周五提交反馈时请把尺码数量写清楚，并把反馈表交到学习委员那里。', 1_000, 2_000);
+  await waitFor(() => f.minutes.readPhases(f.id)[0]?.endMs === 2_000);
+  const merged = f.minutes.readPhases(f.id);
+  assert.equal(merged.length, 1, '触顶后不再新增阶段，但继续整理');
+  assert.match(merged[0]!.conclusion, /检查领口袖口针脚/);
+  assert.match(merged[0]!.conclusion, /周五提交反馈时请把尺码数量写清楚/);
+  assert.ok(f.logs.some(entry => entry.event === 'minutes.phase.merged'), '记录触顶合并日志');
+  assert.equal(f.minutes.diagnostics(f.id).phaseCount, 1);
+
+  // 触顶后仍能正常收口总结。
+  f.meeting.phase = 'ended';
+  f.minutes.finishMeeting(f.id);
+  await waitFor(() => f.minutes.status(f.id).status === 'final');
+  assert.equal(f.minutes.readPhases(f.id).length, 1);
+});
+
 test('跨阶段连续总结：阶段归档后新草稿以全场上一版总结为合并基准，不回退', async t => {
   let call = 0;
   const f = setup(t, {

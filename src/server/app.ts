@@ -673,6 +673,7 @@ export function createApp({ databasePath, distDirectory, assetDirectory, wordCon
         return phase ? { phase } : null;
       },
       readCaptions: captions.readFinalized,
+      readLatestCaptions: captions.readLatest,
       readPartial: captions.readPartial,
       getProvider: providers.get,
       stream: modelRouter.streamFor('minutes'),
@@ -756,6 +757,7 @@ export function createApp({ databasePath, distDirectory, assetDirectory, wordCon
       stream: modelRouter.streamFor('bot.reply'),
       readCredential: anyQianwenCredential,
       readCaptions: captions.readFinalized,
+      readLatestCaptions: captions.readLatest,
       log: (event, detail) => { app.log.info(detail, event); },
       publishDanmaku: (meetingId, text, kind) => interaction.sendSystemDanmaku(meetingId, text, kind),
       // 鲁宝宝回答课堂信息类问题的依据：会议信息（主题/演讲人/进度）+ 课堂纪要（阶段/草稿/成文总结）。
@@ -1182,6 +1184,11 @@ export function createApp({ databasePath, distDirectory, assetDirectory, wordCon
       ? error.statusCode
       : 500;
     if (status === 413) return sendError(reply, status, 'PAYLOAD_TOO_LARGE', '请求内容超过大小限制。');
+    // 业务拒绝（InteractionError，如 409 COURSE_PAGE_CHANGED、404 TRANSCRIPT_UNAVAILABLE）保留真实 code 与 message：
+    // 云端模式的参与者路由直接挂在主应用上，不能像局域网实例那样走 participantError，也不能被下面的通用 4xx 文案吞掉。
+    if (error instanceof InteractionError && status >= 400 && status < 500) {
+      return sendError(reply, status, error.code, error.message);
+    }
     if (status >= 400 && status < 500) {
       return sendError(reply, status, 'INVALID_REQUEST', '请求格式无效。');
     }
