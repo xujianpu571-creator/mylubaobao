@@ -251,6 +251,7 @@ function createParticipantServer(binding: LanBinding, invitation: Invitation, st
     roster: view.studentRoster,
     has: studentId => view.readStudentProfile?.(studentId) !== null && view.readStudentProfile?.(studentId) !== undefined,
     ...(view.resolveStudent ? { resolve: view.resolveStudent } : {}),
+    ...(view.isAdmin ? { isAdmin: view.isAdmin } : {}),
     // 管理员与普通学生同样绑定身份（能收到作业卡并查看），但不占用学生作业名额，避免抢档案。
     onBind: (participantId, studentId) => {
       const occupy = !view.isAdmin?.(studentId);

@@ -273,6 +273,7 @@ export function createCloudPublicInteraction(store: Store, app: FastifyInstance,
       roster: view.studentRoster,
       has: studentId => (view.resolveStudent?.(studentId) ?? view.studentRoster?.().find(student => student.id === studentId)) != null,
       ...(view.resolveStudent ? { resolve: view.resolveStudent } : {}),
+      ...(view.isAdmin ? { isAdmin: view.isAdmin } : {}),
       onBind: (participantId, studentId) => {
         // 管理员同样绑定到作业会话（能收作业卡、查看与提交），但不占用学生作业名额。
         view.bindStudent?.(participantId, studentId);

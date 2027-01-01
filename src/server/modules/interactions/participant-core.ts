@@ -76,11 +76,11 @@ export type ParticipantStudentAccess = {
   /** 把历史（去重合并前）学生 id 解析到当前代表；未提供时退回按 id 精确查找。 */
   resolve?: (studentId: string) => ParticipantStudentOption | null;
   onBind?: (participantId: string, studentId: string) => void;
-  /** 释放某台设备的学生绑定（管理员手动释放、旧设备 15 分钟无活动自动释放、换绑时调用）。 */
+  /** 释放某台设备的学生绑定（管理员手动释放、被新设备顶掉、换绑时调用）。 */
   release?: (participantId: string, studentId: string) => void;
+  /** 该学生档案是否为管理员身份：管理员档案保持单端唯一（需控台释放），不参与学生「后登录顶掉旧设备」。 */
+  isAdmin?: (studentId: string) => boolean;
 };
-/** 学生登录唯一性：同一学生档案只能绑定一台手机，旧设备超过 15 分钟无活动可被新设备接管。 */
-export const studentSessionIdleMs = 15 * 60 * 1000;
 type ParticipantState = {
   meeting: PublicInteractionMeeting;
   questions: InteractionQuestion[];
@@ -525,20 +525,25 @@ export function createParticipantCore(store: Store, readInvitation: () => Partic
           if (!student || !studentAccess.has(student.id)) {
             throw new InteractionError(404, 'STUDENT_NOT_FOUND', '找不到该学生档案。');
           }
-          // 一个学生档案同一时刻只允许一台设备登录：另一台设备仍在活跃（15 分钟内有活动）时直接拒绝，
-          // 避免两台手机以同一身份同时在线、名单重名；超过 15 分钟无活动的旧绑定自动释放后接管。
-          const observedAt = now();
-          const holders = new Map<string, { tokenDigest: string; participant: Participant; active: boolean }>();
+          // 学生身份唯一（后登录生效）：同一学生档案只保留一台设备在线，新设备选择本人时直接顶掉旧设备
+          // （旧设备立即回到未选本人并释放作业名额），不再要求联系老师释放或等旧设备超时。
+          // 管理员档案例外：保持单端唯一，需在控台释放，避免学生误选管理员身份踢掉教师手机。
+          const holders = new Map<string, { tokenDigests: string[]; participant: Participant }>();
           for (const [tokenDigest, other] of current.identities) {
             if (other.id === participant.id || other.studentId !== student.id) continue;
-            const active = observedAt - other.lastSeenAt < studentSessionIdleMs;
             const seen = holders.get(other.id);
-            if (!seen || active) holders.set(other.id, { tokenDigest, participant: other, active });
+            if (seen) seen.tokenDigests.push(tokenDigest);
+            else holders.set(other.id, { tokenDigests: [tokenDigest], participant: other });
           }
-          if ([...holders.values()].some(holder => holder.active)) {
-            throw new InteractionError(409, 'STUDENT_ALREADY_BOUND', '该同学已在另一台设备登录，请先在原设备退出，或联系老师释放该登录。');
+          if (holders.size && studentAccess.isAdmin?.(student.id)) {
+            throw new InteractionError(409, 'STUDENT_ALREADY_BOUND', '该身份已在另一台设备登录，请先在原设备退出。');
           }
-          for (const holder of holders.values()) releaseParticipant(holder.tokenDigest, holder.participant);
+          for (const holder of holders.values()) {
+            const [primary, ...rest] = holder.tokenDigests;
+            releaseParticipant(primary, holder.participant);
+            // 同一身份可能由多个 token 共用（关联设备 / 重启恢复）：其余 token 的持久化记录一并清掉学生绑定。
+            for (const tokenDigest of rest) persistIdentity(tokenDigest, holder.participant);
+          }
           try {
             studentAccess.onBind?.(participant.id, student.id);
           } catch (error) {
@@ -555,6 +560,8 @@ export function createParticipantCore(store: Store, readInvitation: () => Partic
           participant.profile = { name: student.name, className: student.className };
           participant.lastSeenAt = now();
           persist(participant);
+          // 立即唤醒旧设备的实时长轮询，让它马上收到「已回到未选本人」的最新状态。
+          if (holders.size) hub.touch(current.meetingId, 'state');
           rememberIp(request, participant);
           try { afterIdentify?.(participant); } catch { /* 学伴旁路失败不影响学生绑定 */ }
           return { student };

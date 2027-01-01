@@ -458,16 +458,16 @@ test('phone binds an imported student once and reuses the binding in state', asy
     guestQuestion.authorAvatar);
   const other = (await phone('POST', '/api/participant/join', undefined,
     { invite: new URL(entry.url).hash.slice(1) })).token;
-  const duplicate = await phone('PUT', '/api/participant/student', other, { studentId: student.id }, 409);
-  assert.equal(duplicate.code, 'STUDENT_ALREADY_BOUND');
-  // 旧手机仍在活跃：新手机拒绝，旧手机保持绑定不受影响。
-  assert.equal((await phone('GET', '/api/participant/state', other)).student, null);
-  assert.equal((await phone('GET', '/api/participant/state', token)).student.id, student.id);
-  // 控台手动释放该学生：旧手机回到未选本人状态，新手机即可重新选择本人。
+  // 后登录生效：新手机选择同一档案直接顶掉旧手机，旧手机回到未选本人。
+  const taken = await phone('PUT', '/api/participant/student', other, { studentId: student.id });
+  assert.equal(taken.student.id, student.id);
+  assert.equal((await phone('GET', '/api/participant/state', other)).student.id, student.id);
+  assert.equal((await phone('GET', '/api/participant/state', token)).student, null);
+  // 控台手动释放该学生：当前绑定手机回到未选本人状态，其他手机即可重新选择本人。
   const released = await host('POST', path + '/students/release', { studentId: student.id });
   assert.deepEqual(released, { released: 1 });
-  assert.equal((await phone('GET', '/api/participant/state', token)).student, null);
-  const rebound = await phone('PUT', '/api/participant/student', other, { studentId: student.id });
+  assert.equal((await phone('GET', '/api/participant/state', other)).student, null);
+  const rebound = await phone('PUT', '/api/participant/student', token, { studentId: student.id });
   assert.equal(rebound.student.id, student.id);
 });
 
@@ -531,7 +531,10 @@ test('phone classwork is enabled by the host and scoped to the bound student and
   assert.equal((await phone(submissionPath, { status: 401 })).code, 'INTERACTION_UNAUTHORIZED');
   assert.equal((await phone(submissionPath, { token: one, status: 403 })).code, 'CLASSWORK_UNBOUND');
   await bind(one, first.id);
-  assert.equal((await bind(two, first.id, 409)).code, 'STUDENT_ALREADY_BOUND');
+  // 后登录生效：two 选择同一档案直接顶掉 one（one 回到未选本人），one 重新选择本人后继续后续流程。
+  await bind(two, first.id);
+  assert.equal((await state(one)).student, null);
+  await bind(one, first.id);
   const payload = { clientSubmissionId: randomUUID(), title: '手机作业', body: '  原始第一行\n下一行  ' };
   await phone(submissionPath, { token: one, payload, origin: 'https://wrong.example', status: 403 });
   await phone(submissionPath, { token: one, payload: { ...payload, studentId: second.id }, status: 400 });
@@ -572,9 +575,10 @@ test('phone classwork is enabled by the host and scoped to the bound student and
   assert.deepEqual((await phone(submissionPath, { token: one })).records, expected);
   await host('PATCH', config, option(true));
   const rejoined = (await join()).token;
-  // 绑定随身份一起恢复：同一学生已被老手机占用，新手机再绑会被拒绝。
-  assert.equal((await bind(rejoined, first.id, 409)).code, 'STUDENT_ALREADY_BOUND');
-  assert.deepEqual((await phone(submissionPath, { token: one })).records, expected);
+  // 绑定随身份一起恢复；后登录生效：新手机选择同一档案直接顶掉老手机，作业记录随学生档案保留。
+  await bind(rejoined, first.id);
+  assert.equal((await state(one)).student, null);
+  assert.deepEqual((await phone(submissionPath, { token: rejoined })).records, expected);
   await command('end');
   await host('GET', config, undefined, 410);
   await command('exit');
