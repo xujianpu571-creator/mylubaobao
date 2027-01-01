@@ -167,9 +167,11 @@ function hasQuestionSignal(normalized: string): boolean {
  * 但原文仍完整入库，手机提问历史、随堂心得墙、档案导出都不受影响。
  * 纯函数、不调大模型、结果确定，原文零改写。
  */
-// 句首祈使求助（「帮我结构化总结…」「请梳理本场纪要」「讲讲这道题」）：常有「请/帮我/鲁宝宝」等称呼，
+// 句首祈使求助（「帮我结构化总结…」「请梳理本场纪要」「讲讲这道题」「介绍一下量子纠缠」）：常有「请/帮我/鲁宝宝」等称呼，
 // 但不带问号，也不是陈述感想。高频问题区仍用更严的 isQuestionIntent，只有鲁宝宝回复认这类请求。
-const assistantRequestLead = /^(?:(?:鲁宝宝|老师)[，,]?\s*)?(?:请|麻烦)?(?:你)?(?:帮我|给我|帮忙)?(?:结构化|简单|详细|大概)?(?:总结|梳理|概括|归纳|整理|讲讲|说说|解释|列一下|划重点|写一?下)(?!得|了|过|的|着|完)/u;
+const assistantRequestLead = /^(?:(?:鲁宝宝|老师)[，,]?\s*)?(?:请|麻烦)?(?:你)?(?:帮我|给我|帮忙)?(?:结构化|简单|详细|大概)?(?:总结|梳理|概括|归纳|整理|讲讲|说说|列一下|划重点|写一?下|算一下|证明|翻译|推荐|聊聊|谈谈|展开讲讲|展开说说|讲一下|说一下|解释一下|解释下|说明一下|说明下|介绍一下|介绍下|分析一下|分析下|举例说明|举个例子|举例子|对比一下|对比下|评价一下|谈一下|聊一下)(?!得|了|过|的|着|完)/u;
+// 「我想知道 / 我想了解一下 / 请教一下 + 内容」：明确的知识求助（若剥掉口头禅后没有内容则不算）。
+const assistantWantLead = /^(?:(?:鲁宝宝|老师)[，,]?\s*)?(?:我)?(?:想|想要)?(?:了解|知道|问|请教)(?:一下|下)?\s*[^\s，,。.！!？?、：:；;]/u;
 
 /** 是否是对鲁宝宝的直接求助/祈使请求（学生请学伴总结、梳理、讲解；不含问号的也算）。 */
 export function isAssistantRequest(text: string): boolean {
@@ -179,7 +181,8 @@ export function isAssistantRequest(text: string): boolean {
   if (isSmallTalk(normalized)) return false;
   const stripped = normalized.replace(salutation, '').replace(filler, '').trim();
   if (!stripped) return false;
-  return assistantRequestLead.test(stripped);
+  if (assistantRequestLead.test(stripped)) return true;
+  return assistantWantLead.test(normalized.replace(salutation, '').trim());
 }
 
 // ---- 高频问题语义评估（LLM 异步补充）的展示规则：纯函数、确定性，供 store 融合层直接使用 ----

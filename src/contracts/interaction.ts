@@ -12,7 +12,8 @@ export const interactionLimits = {
 /** 鲁宝宝（课堂里的 AI 伙伴）契约常量：名字、回复与阶段小结的长度、节奏与超时上限。 */
 export const botLimits = {
   nameMaxLength: 12,
-  replyMaxLength: 320,
+  /** 回复硬上限（清洗层兜底）：2027-01-01 由 320 放宽到 1200，避免详细讲解/总结被半句截断（提示词按需展开，一般不超过 600 字）。 */
+  replyMaxLength: 1200,
   danmakuMaxLength: 60,
   welcomeMaxLength: 80,
   /**
