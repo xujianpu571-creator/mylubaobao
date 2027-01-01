@@ -423,6 +423,14 @@
   font-variant-numeric: tabular-nums;
 }
 
+.console-page-step {
+  color: var(--t3);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .console-page-edit {
   display: inline-flex;
   align-items: center;

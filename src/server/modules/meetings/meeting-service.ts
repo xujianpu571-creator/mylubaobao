@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { type DatabaseSync } from 'node:sqlite';
 import { isMeetingLifecycleAction, meetingLifecycleActions } from '../../../contracts/actions.ts';
+import { mergeCoursePage } from '../../../contracts/course-page.ts';
 import type { ParticipantAppearance, ParticipantSidebarStyle } from '../../../contracts/interaction.ts';
 import { defaultLayout, dynamicTextIds, ensureLayoutNodes, upgradeLegacyTypography, type CanvasLayout, type DynamicTextId, type Surface } from '../../../contracts/layout.ts';
 import type { MeetingArchiveRecord } from '../../../contracts/meeting-archive.ts';
@@ -137,9 +138,18 @@ function parseState(value: string): MeetingState {
   if (!state.coursePage || !Number.isSafeInteger(state.coursePage.page) || state.coursePage.page < 1 ||
       !Number.isSafeInteger(state.coursePage.revision) || state.coursePage.revision < 0) {
     state.coursePage = { page: 1, revision: 0 };
-  } else if (state.coursePage.count !== undefined &&
-      (!Number.isSafeInteger(state.coursePage.count) || state.coursePage.count < 1 || state.coursePage.count > 100_000)) {
-    delete state.coursePage.count;
+  } else {
+    if (state.coursePage.count !== undefined &&
+        (!Number.isSafeInteger(state.coursePage.count) || state.coursePage.count < 1 || state.coursePage.count > 100_000)) {
+      delete state.coursePage.count;
+    }
+    const validStep = (value: unknown): value is number =>
+      typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 100_000;
+    if (state.coursePage.steps !== undefined && !validStep(state.coursePage.steps)) delete state.coursePage.steps;
+    if (state.coursePage.step !== undefined && !validStep(state.coursePage.step)) delete state.coursePage.step;
+    if (state.coursePage.steps !== undefined && state.coursePage.step !== undefined &&
+        state.coursePage.step > state.coursePage.steps) state.coursePage.step = state.coursePage.steps;
+    if (state.coursePage.landing !== undefined && state.coursePage.landing !== 'terminal') delete state.coursePage.landing;
   }
   // 旧快照没有共享播放状态：回填空状态，首次播放时再写入。
   const playback = state.coursePlayback as Partial<CoursePlaybackState> | undefined;
@@ -493,16 +503,9 @@ export function createMeetingStore(
           invalidTransition('只有课间休息时可以切到课间休息画面。');
         }
         return { ...state, stageScene: command.scene };
-      case 'course-page': {
-        // count 只由讲台（H5 滚动分屏）上报；控台的 course-page 命令不带 count，保留既有总页数。
-        const count = command.count === undefined ? state.coursePage.count : command.count;
-        const changed = state.coursePage.page !== command.page || state.coursePage.count !== count;
-        return { ...state, coursePage: {
-          page: command.page,
-          revision: state.coursePage.revision + (changed ? 1 : 0),
-          ...(count === undefined ? {} : { count }),
-        } };
-      }
+      case 'course-page':
+        // 共享游标（页 + 动画步）：count 只由讲台（H5 滚动分屏）上报，控台的命令不带 count 时保留既有总屏数。
+        return { ...state, coursePage: mergeCoursePage(state.coursePage, command) };
       case 'course-playback': {
         const activeCourseId = state.layouts.display.activeCourseId;
         if (!activeCourseId || activeCourseId !== command.assetId) {

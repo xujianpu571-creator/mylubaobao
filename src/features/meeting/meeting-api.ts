@@ -4,7 +4,7 @@ import type { CaptionState } from '../../contracts/captions.ts';
 import type { BotAnswerResult, DanmakuPlayback, FrequentQuestionPage, InteractionBotSnapshot, InteractionDirector, InteractionDisplay, InteractionEntrySnapshot, InteractionFeed, InteractionInterface, InteractionQuestion, InteractionQuestionPage, PdfPageResult, PdfPageSelection, PublicInteractionEntrySnapshot, VideoPlaybackSample } from '../../contracts/interaction.ts';
 import type { CanvasLayout, Surface } from '../../contracts/layout.ts';
 import type { MeetingMinutes, MinutesDiagnostics, MinutesSkip } from '../../contracts/meeting-minutes.ts';
-import type { MeetingArchiveSummary, MeetingCommand, MeetingSnapshot, MeetingSummary, StagePairingStatus } from '../../contracts/meeting.ts';
+import type { MeetingArchiveSummary, CoursePageChange, MeetingCommand, MeetingSnapshot, MeetingSummary, StagePairingStatus } from '../../contracts/meeting.ts';
 import type { RecordingStatus } from '../../contracts/recording.ts';
 import { currentStageCaptureToken } from './stage-capture-token.ts';
 
@@ -236,11 +236,15 @@ export const meetingApi = {
     assetsCache = { at: Date.now(), value };
     return value;
   },
-  setCoursePage: (id: string, assetId: string, page: number, expectedPageRevision: number, count?: number) =>
+  setCoursePage: (id: string, assetId: string, cursor: CoursePageChange, expectedPageRevision: number) =>
     request<MeetingSnapshot>('/meetings/' + encodeURIComponent(id) + '/course-page',
-      json(count === undefined
-        ? { assetId, page, expectedPageRevision }
-        : { assetId, page, expectedPageRevision, count }, 'PATCH')),
+      json({
+        assetId, page: cursor.page, expectedPageRevision,
+        ...(cursor.step === undefined ? {} : { step: cursor.step }),
+        ...(cursor.steps === undefined ? {} : { steps: cursor.steps }),
+        ...(cursor.landing === undefined ? {} : { landing: cursor.landing }),
+        ...(cursor.count === undefined ? {} : { count: cursor.count }),
+      }, 'PATCH')),
   /** 讲台端音视频播控上报：只带当前播放状态，服务端按共享状态广播给控台。 */
   setCoursePlayback: (id: string, playback: { assetId: string; playing: boolean; positionMs: number }) =>
     request<MeetingSnapshot>('/meetings/' + encodeURIComponent(id) + '/course-playback', json(playback, 'PATCH')),

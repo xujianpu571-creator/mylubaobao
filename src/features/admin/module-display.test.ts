@@ -23,8 +23,8 @@ test('画布选中可取消：再点已选模块 toggle、点空白与 Esc 均�
     '单纯再点已选模块取消选中');
   assert.match(canvas, /if \(suppressClick\.current\) \{ suppressClick\.current = false; return; \}/,
     '抑制随后的 click 又把选中加回来');
-  assert.match(canvas, /onPointerDown=\{clearOnBackdrop\}\s*onClick=\{clearOnBackdrop\}/,
-    '空白点击 pointerdown 与 click 双兜底');
+  assert.match(canvas, /onPointerDown=\{liveCanvas \? clearOnBackdrop : undefined\}\s*onClick=\{liveCanvas \? clearOnBackdrop : undefined\}/,
+    '空白点击 pointerdown 与 click 双兜底（仅主画布可见时，覆盖层不触发取消选中）');
   assert.match(adminPage, /if \(event\.key !== 'Escape' \|\| event\.defaultPrevented\) return/, 'Esc 监听跳过已处理的按键');
   assert.match(adminPage, /setSelected\(null\)/, 'Esc 取消选中并同步收起模块设置');
 });

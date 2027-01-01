@@ -95,23 +95,28 @@ test('讲台引导居中显示，只在未配置麦克风且未看过引导的�
   assert.ok(guide.includes('error && <p className="stage-guide-error" role="alert">{error}</p>'));
 });
 
-test('讲台键盘翻页与共享页码上报：取消锁定，方向键/翻页键可用，控台监看只读跟随', () => {
+test('讲台键盘翻页与共享游标上报：统一输入层，方向键/翻页键可用，控台监看只读跟随', () => {
   const ppt = readFileSync(new URL('../meeting/course-ppt.tsx', import.meta.url), 'utf8');
   const pdf = readFileSync(new URL('../meeting/course-pdf.tsx', import.meta.url), 'utf8');
+  const keynote = readFileSync(new URL('../meeting/course-keynote.tsx', import.meta.url), 'utf8');
+  const keys = readFileSync(new URL('../meeting/presenter-keys.ts', import.meta.url), 'utf8');
   assert.ok(!page.includes('locked: true'), '讲台不再锁死本地翻页');
-  assert.ok(page.includes('onPage: reportCoursePage'), '讲台翻页上报共享页码');
-  assert.ok(page.includes('setCoursePage'), '经 PATCH /course-page 写共享页码');
-  // PPT：不再依赖 dialog，四个方向键与 PageUp/PageDown 都映射，镜像只读跟随 directorPage。
-  assert.ok(!ppt.includes("closest('dialog')"), 'PPT 键盘不再要求 dialog 容器');
-  for (const key of ["'PageUp'", "'PageDown'", "'ArrowLeft'", "'ArrowRight'", "'ArrowUp'", "'ArrowDown'"]) {
-    assert.ok(ppt.includes(key), 'PPT 键盘映射 ' + key);
+  assert.ok(page.includes('onPage: reportCoursePage'), '讲台翻页上报共享游标');
+  assert.ok(page.includes('setCoursePage'), '经 PATCH /course-page 写共享游标');
+  // 统一翻页笔输入层：单一捕获监听，映射与 keyCode 兜底集中维护，四类课件共用。
+  for (const key of ["PageUp: 'previous'", "PageDown: 'next'", "ArrowLeft: 'previous'", "ArrowRight: 'next'", "ArrowUp: 'previous'", "ArrowDown: 'next'"]) {
+    assert.ok(keys.includes(key), '统一键盘映射 ' + key);
   }
+  assert.ok(keys.includes('codeTurns') && keys.includes('33: \'previous\'') && keys.includes('34: \'next\''), 'keyCode 兜底（部分翻页笔 key 为空）');
+  assert.ok(keys.includes('MediaTrackNext') && keys.includes('MediaTrackPrevious'), '媒体键兼容');
+  assert.ok(keys.includes("addEventListener('keydown', handleKey, true)"), '捕获阶段单一 window 监听');
+  assert.ok(keys.includes('input, textarea, select, [contenteditable]'), '输入焦点不抢键');
+  for (const source of [ppt, pdf, keynote]) assert.ok(source.includes('useCourseKeys('), '课件共用统一输入层');
+  assert.ok(!ppt.includes("closest('dialog')"), 'PPT 键盘不再要求 dialog 容器');
   assert.ok(ppt.includes('directorPage') && ppt.includes('canLocal = interactive && !locked && !!onPage'));
-  // PDF/Word：讲台无 toolbar 时也启用方向键与手势，翻页后走 onPage。
-  assert.ok(pdf.includes('const stage = !toolbar && !locked && onPage'));
-  assert.ok(pdf.includes('stageArrow') && pdf.includes("event.key === 'ArrowLeft'"));
-  assert.ok(pdf.includes('if (navigate(next)) onPage?.(next);'));
-  assert.ok(pdf.includes("enabled: (!!toolbar || !!onPage) && count > 0 && !controlsBlocked"));
+  // PDF/Word：讲台无 toolbar 时也启用方向键与手势，翻页后走 onPage 游标对象。
+  assert.ok(pdf.includes('useCourseKeys(') && pdf.includes('if (navigate(next)) onPage?.({ page: next });'));
+  assert.ok(pdf.includes('enabled: !locked && active && (!!toolbar || !!onPage) && count > 0 && !controlsBlocked'));
   // 控台监看仍只读（稳定引用的受控页码预览）。
   const admin = readFileSync(new URL('../admin/admin-page.tsx', import.meta.url), 'utf8');
   assert.ok(admin.includes('locked: true') && admin.includes('directorPage: monitorCoursePage'));
@@ -122,14 +127,17 @@ test('H5 翻页与 PPT 对齐：键盘/手势经桥接进入 iframe，只有 H5 
   const h5 = readFileSync(new URL('../meeting/course-h5.tsx', import.meta.url), 'utf8');
   const panel = readFileSync(new URL('../meeting/course-panel.tsx', import.meta.url), 'utf8');
   const bridge = readFileSync(new URL('../../server/modules/assets/h5-bridge.ts', import.meta.url), 'utf8');
+  const keys = readFileSync(new URL('../meeting/presenter-keys.ts', import.meta.url), 'utf8');
   assert.ok(panel.includes("case 'html': return <CourseH5") && panel.includes('h5bridge=1'), 'html 分支改用桥接视图');
   assert.equal(panel.includes("<iframe className={'course-media course-h5'"), false, '不再直接渲染裸 iframe');
   assert.ok(h5.includes('canLocal = interactive && !locked && !!onPage'), '讲台可本地翻页、控台镜像只读');
-  for (const key of ["'PageUp'", "'PageDown'", "'ArrowLeft'", "'ArrowRight'", "'ArrowUp'", "'ArrowDown'"]) {
-    assert.ok(h5.includes(key), 'H5 键盘映射 ' + key);
-  }
+  assert.ok(h5.includes('useCourseKeys(') && keys.includes("PageDown: 'next'"), 'H5 页面内按键走统一输入层');
   assert.ok(h5.includes("type: 'turn'") && h5.includes("type: 'go-page'") && h5.includes("type: 'mode'"));
-  assert.ok(h5.includes("data.type !== 'page'") && h5.includes('onPageRef.current?.(page, count ?? undefined)'), '仅收到 H5 上报才写共享页码');
+  // 桥接脚本在 iframe 内接管所有已激活 H5 的翻页键（不再只限协议型），并带 keyCode 兜底与按键上报。
+  assert.ok(bridge.includes('codeKeys') && bridge.includes("post({ source: CHILD, type: 'key'"), 'iframe 内翻页键带 keyCode 兜底并回传自检');
+  assert.equal(bridge.includes('!active || !api()'), false, '普通 H5 也能收到翻页笔/方向键，不再被协议判断挡住');
+  assert.ok(h5.includes("data.type !== 'page'") &&
+    h5.includes('onPageRef.current?.({ page, ...(typeof count === \'number\' ? { count } : {}) })'), '仅收到 H5 上报才写共享游标');
   assert.equal(h5.includes('page + 1') || h5.includes('page - 1'), false, '不按翻页次数伪造页码');
   assert.ok(h5.includes('reportedCount') && h5.includes('h5Progress'), '滚动分屏总屏数随页码上报并经统一校验');
   assert.ok(h5.includes('reportedPage.current === directorPage.page'), '自己上报触发的版本变化不回发 go-page，避免打断手滚');

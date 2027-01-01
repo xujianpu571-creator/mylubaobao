@@ -6,7 +6,7 @@ import { EntryShell } from '../auth/entry-shell.tsx';
 import { rememberSwitch } from '../auth/switch-notice.ts';
 import type { Asset } from '../../contracts/assets.ts';
 import type { Surface } from '../../contracts/layout.ts';
-import type { MeetingSnapshot } from '../../contracts/meeting.ts';
+import type { CourseCursorReport, MeetingSnapshot } from '../../contracts/meeting.ts';
 import { useCloudMode } from '../../app/use-cloud-mode.ts';
 import { MeetingAudioControls } from '../meeting/meeting-audio-controls.tsx';
 import { MeetingCanvas } from '../meeting/meeting-canvas.tsx';
@@ -18,6 +18,7 @@ import type { MeetingSession } from '../meeting/use-meeting-session.ts';
 import { useMeetingRecording } from '../meeting/use-meeting-recording.ts';
 import { useSecondClock } from '../meeting/use-second-clock.ts';
 import { recallAudioDevice } from '../meeting/audio-device-selection.ts';
+import { clearCourseKeySample, useLastCourseKey } from '../meeting/presenter-keys.ts';
 import { ensureStageCaptureToken } from '../meeting/stage-capture-token.ts';
 import { useStageLeader } from './use-stage-leader.ts';
 import { useStageLease } from './use-stage-lease.ts';
@@ -151,6 +152,7 @@ function StageView({ session, snapshot, onLogout, accountName }: {
   const [assets, setAssets] = useState<Asset[]>([]);
   const [fullscreenError, setFullscreenError] = useState('');
   const [deviceOpen, setDeviceOpen] = useState(false);
+  const lastKey = useLastCourseKey();
   const [fullscreen, setFullscreen] = useState(false);
   const [fullscreenPrompt, setFullscreenPrompt] = useState(false);
   // 引导式设置（选麦克风 → 全屏）只对没配置过的电脑自动出现：
@@ -291,7 +293,10 @@ function StageView({ session, snapshot, onLogout, accountName }: {
       const key = event.key.toLowerCase();
       if (key === 'm') {
         event.preventDefault();
-        setDeviceOpen(open => !open);
+        setDeviceOpen(open => {
+          if (!open) clearCourseKeySample();
+          return !open;
+        });
       } else if (key === 'f') {
         event.preventDefault();
         void toggleFullscreen();
@@ -343,7 +348,7 @@ function StageView({ session, snapshot, onLogout, accountName }: {
   const pageSyncQueue = useRef<Promise<void>>(Promise.resolve());
   const lastAck = useRef<PageWrite | null>(null);
   const [pendingPage, setPendingPage] = useState<PageWrite | null>(null);
-  const reportCoursePage = useCallback((next: number, count?: number) => {
+  const reportCoursePage = useCallback((cursor: CourseCursorReport) => {
     const current = latest.current;
     if (!assetId || current.id !== meetingId || current.layouts.display.activeCourseId !== assetId) return;
     const page = confirmedPage(current, lastAck.current);
@@ -353,7 +358,7 @@ function StageView({ session, snapshot, onLogout, accountName }: {
       if (latest.current.id !== meetingId || latest.current.layouts.display.activeCourseId !== assetId) return;
       // 只沿用本队列的回执，不用后来收到的控台跳页版本替旧操作放行。
       const expected = confirmedPage(current, lastAck.current);
-      const result = await meetingApi.setCoursePage(meetingId, assetId, next, expected.revision, count);
+      const result = await meetingApi.setCoursePage(meetingId, assetId, cursor, expected.revision);
       lastAck.current = { meetingId, assetId, page: result.coursePage };
     }).catch(error => {
       console.error('[课件翻页] 同步控台失败', error);
@@ -378,7 +383,10 @@ function StageView({ session, snapshot, onLogout, accountName }: {
     ? pendingPage.page : confirmedPage(snapshot, lastAck.current);
   const directorCoursePage = useMemo(() => ({
     page: displayed.page, revision: displayed.revision,
-  }), [displayed.page, displayed.revision]);
+    ...(displayed.step === undefined ? {} : { step: displayed.step }),
+    ...(displayed.steps === undefined ? {} : { steps: displayed.steps }),
+    ...(displayed.landing === undefined ? {} : { landing: displayed.landing }),
+  }), [displayed.page, displayed.revision, displayed.step, displayed.steps, displayed.landing]);
   const pageSyncNotice = wordFollowUnavailable ? '手机暂不能跟随此 Word 课件。' : undefined;
   const stagePagePreview = useMemo(() => ({
     toolbar: null as HTMLDivElement | null,
@@ -421,6 +429,12 @@ function StageView({ session, snapshot, onLogout, accountName }: {
             {leader
               ? <MeetingAudioControls recording={recording} snapshot={snapshot} />
               : <p className="stage-status" role="status"><span className="stage-status-dot" data-tone="idle" />此设备另一窗口正在使用</p>}
+            {lastKey && (
+              <p className="stage-status stage-key-check" role="status">
+                <span className="stage-status-dot" data-tone="idle" />
+                翻页笔：{lastKey.key || '按键 ' + lastKey.keyCode}（{lastKey.turn === 'next' ? '下一步' : '上一步'}）
+              </p>
+            )}
             <div className="stage-device-tools">
               <Button icon="expand" aria-pressed={fullscreen} onClick={() => void toggleFullscreen()}>
                 {fullscreen ? '退出全屏' : '进入全屏'}

@@ -425,7 +425,7 @@ function InfoBoard({ meetingId, title, phase, remainingMs, overtimeMs, questions
   );
 }
 
-function ModuleContent({ node, course, activeCourseId, meetingId, text, remainingMs, overtimeMs, interactive, qrUrl, interactionMetrics, danmakuPlayback, captions, captionFallback, videoFollow, pagePreview, minutesView, phase, composite, compositeTitle, compositeQuestionsText, compositeEnabled, dividerColor, wallMode, coursePlayback, clockOffset, onCoursePlayback }: {
+function ModuleContent({ node, course, activeCourseId, meetingId, text, remainingMs, overtimeMs, interactive, courseInteractive = interactive, courseActive = true, qrUrl, interactionMetrics, danmakuPlayback, captions, captionFallback, videoFollow, pagePreview, minutesView, phase, composite, compositeTitle, compositeQuestionsText, compositeEnabled, dividerColor, wallMode, coursePlayback, clockOffset, onCoursePlayback }: {
   node: LayoutNode;
   course?: Asset;
   activeCourseId: string | null;
@@ -434,6 +434,9 @@ function ModuleContent({ node, course, activeCourseId, meetingId, text, remainin
   remainingMs: number;
   overtimeMs: number;
   interactive: boolean;
+  /** 课件节点自身的交互权限与可见状态：被覆盖场景遮住时只停输入，不降级本地控制模式。 */
+  courseInteractive?: boolean;
+  courseActive?: boolean;
   qrUrl?: string;
   interactionMetrics?: InteractionMetrics | null;
   danmakuPlayback?: DanmakuPlayback | null;
@@ -459,8 +462,8 @@ function ModuleContent({ node, course, activeCourseId, meetingId, text, remainin
   }
   switch (node.id) {
     case 'course':
-      return <CoursePreview key={activeCourseId ?? 'empty'} asset={course} id={activeCourseId} interactive={interactive}
-        videoFollow={videoFollow} pagePreview={pagePreview} phase={phase}
+      return <CoursePreview key={activeCourseId ?? 'empty'} asset={course} id={activeCourseId} interactive={courseInteractive}
+        active={courseActive} videoFollow={videoFollow} pagePreview={pagePreview} phase={phase}
         playback={coursePlayback} clockOffset={clockOffset} onPlayback={onCoursePlayback}
         aspect={node.rect.width > 0 && node.rect.height > 0 ? node.rect.width / node.rect.height : undefined} />;
     case 'title':
@@ -650,8 +653,8 @@ function MeetingCanvasView({ label, meetingId, layout, assets, overrides, dynami
     }));
     observer.observe(element);
     return () => observer.disconnect();
-    // 画面档位切换会换掉 ref 挂载的根元素，需重新观察当前元素。
-  }, [scene]);
+    // 根节点与画布平面始终挂载（覆盖场景只叠在上层），不再随画面档位重挂或重新观察。
+  }, []);
 
   useEffect(() => {
     if (editing) { editRef.current?.focus(); editRef.current?.select(); }
@@ -897,74 +900,44 @@ function MeetingCanvasView({ label, meetingId, layout, assets, overrides, dynami
   };
   const compositeTitle = layout.nodes.find(node => node.id === 'title')?.text ?? '';
   const compositeQuestionsText = dynamicContent.questions?.text;
-  // 画面档由控台切换：课间休息档整屏显示倒计时，其它档位（含课间期间）直接显示对应画面，底层保活不重建。
-  // 画面预设：课件 / 互动场景只渲染目标模块并铺满画布（不受模块显隐开关影响），其它模块与配置保持不动。
+  // 画面档由控台切换：主画布始终挂载（保活），课间/纪要/作业作为覆盖层叠在上面；
+  // 被覆盖时底层仅隐藏并 inert，不卸载课件/视频/互动墙，切回时不重新解析、不重新请求、不重挂载。
+  const liveCanvas = scene !== 'break' && scene !== 'work' && scene !== 'summary';
   const focusTarget: LayoutModuleId | null = scene === 'course' ? 'course' : scene === 'interaction' ? 'questions' : null;
   const focusNode = focusTarget ? layout.nodes.find(node => node.id === focusTarget) : undefined;
   const focusRect: LayoutRect = { x: 0, y: 0, width: layout.width, height: layout.height };
-  const visibleNodes = focusTarget
-    ? (focusNode ? [{ ...focusNode, enabled: true, rect: focusRect }] : [])
-    : layout.nodes.filter(node => node.enabled && !isRetiredDisplayModule(node.id) &&
-      !(compositeActive && ['title', 'clock', 'questions'].includes(node.id)));
-  if (scene === 'break') {
-    return (
-      <div ref={outer} className="meeting-canvas live-canvas scene-break" role="region" aria-label={label}
-        style={{ '--meeting-canvas-ratio': layout.width / layout.height, '--canvas-bg': layout.background.color,
-          ...canvasBackdrop } as CSSProperties}>
-        <CanvasBreak remainingMs={breakRemainingMs} />
-      </div>
-    );
-  }
-  if (scene === 'work') {
-    return (
-      <div ref={outer} className="meeting-canvas live-canvas scene-classwork" role="region" aria-label={label}
-        style={{ '--meeting-canvas-ratio': layout.width / layout.height, '--canvas-bg': layout.background.color,
-          ...canvasBackdrop } as CSSProperties}>
-        {meetingId && <ClassworkBoard meetingId={meetingId} />}
-      </div>
-    );
-  }
-  if (scene === 'summary') {
-    const liveLike = livePhase || phase === 'paused';
-    const summaryView = summaryPhase || liveLike
-      ? buildMinutesBoardView(dynamicContent.minutes?.minutesView, undefined, dynamicContent.minutes?.text, liveLike)
-      : undefined;
-    const narrative = summaryPhase ? dynamicContent.minutes?.minutesView?.narrative : undefined;
-    return (
-      <div ref={outer} className="meeting-canvas live-canvas scene-summary"
-        role="region" aria-label={label}
-        style={{ '--meeting-canvas-ratio': layout.width / layout.height, '--canvas-bg': layout.background.color,
-          ...canvasBackdrop } as CSSProperties}>
-        {splitOverlay && meetingId ? (
-          <SummarySplitOverlay meetingId={meetingId} narrative={endNarrative}
-            minutesView={expandedMinutesView ?? { highlights: [], points: [] }} />
-        ) : narrative ? (
-          <MinutesNarrativeBoard narrative={narrative} pending={minutesPending} interactive={false} expanded />
-        ) : summaryView && (liveLike || summaryView.highlights.length || summaryView.points.length) ? (
-          // 会中/课间切到总结档时仍按阶段纪要呈现（含记录中空态与底部定稿字幕），不显示未生成的“本堂总结”。
-          <MinutesBoard view={summaryView} interactive={false} expanded phase={phase} recording={livePhase} />
-        ) : (
-          <div className="canvas-minutes-board canvas-minutes-narrative is-expanded">
-            <div className="minutes-board-head">课堂纪要</div>
-            <div className="minutes-empty">课堂纪要正在生成中…</div>
-          </div>
-        )}
-      </div>
-    );
-  }
+  const activeNodes = layout.nodes.filter(node => node.enabled && !isRetiredDisplayModule(node.id) &&
+    !(compositeActive && ['title', 'clock', 'questions'].includes(node.id)));
+  // 聚焦档（课件/互动）只把目标模块铺满显示：其它模块照常挂载、仅隐藏不卸载，
+  // 切档时不重挂课件/视频/互动墙（DOM 保活），切回即恢复原位置与尺寸。
+  const visibleNodes = focusNode && !activeNodes.some(node => node.id === focusNode.id)
+    ? [...activeNodes, focusNode] : activeNodes;
+  // 课件保持本地控制仅当画布可见且当前档位没有切走课件；被覆盖/隐藏时只屏蔽输入与上报。
+  const courseVisible = liveCanvas && (focusTarget === null || focusTarget === 'course');
+  const canvasInteractive = interactive && liveCanvas;
+  const liveLike = livePhase || phase === 'paused';
+  const summaryView = summaryPhase || liveLike
+    ? buildMinutesBoardView(dynamicContent.minutes?.minutesView, undefined, dynamicContent.minutes?.text, liveLike)
+    : undefined;
   return (
-    <div ref={outer} className="meeting-canvas live-canvas"
+    <div ref={outer} className={'meeting-canvas live-canvas' + (liveCanvas ? '' : ' scene-' + scene)}
       role="region" aria-label={label}
-      onPointerDown={clearOnBackdrop}
-      onClick={clearOnBackdrop}
+      onPointerDown={liveCanvas ? clearOnBackdrop : undefined}
+      onClick={liveCanvas ? clearOnBackdrop : undefined}
       style={{ '--meeting-canvas-ratio': layout.width / layout.height, '--canvas-bg': layout.background.color,
         ...canvasBackdrop } as CSSProperties}>
-      <div className="canvas-plane"
+      <div className="canvas-plane" data-canvas-live={liveCanvas ? 'true' : 'false'}
+        aria-hidden={liveCanvas ? undefined : true}
+        inert={liveCanvas ? undefined : true}
         style={{ width: layout.width, height: layout.height,
-        transform: 'translate(' + offsetX + 'px, ' + offsetY + 'px) scale(' + scale + ')',
-        '--canvas-control-scale': scale > 0 ? 1 / scale : 1 } as CSSProperties}>
+          transform: 'translate(' + offsetX + 'px, ' + offsetY + 'px) scale(' + scale + ')',
+          visibility: liveCanvas ? undefined : 'hidden',
+          '--canvas-control-scale': scale > 0 ? 1 / scale : 1 } as CSSProperties}>
         {visibleNodes.map(node => {
-          const box = focusTarget ? focusRect
+          // 聚焦档里目标模块铺满，其余模块保留挂载但隐藏（不可见、不可交互、不参与命中）。
+          const focused = focusTarget !== null && focusNode?.id === node.id;
+          const hidden = focusTarget !== null && !focused;
+          const box = focused ? focusRect
             : node.id === 'minutes' && compositeActive && !node.options.composite
               ? standardCompositeRect(layout) : node.rect;
           // 强制实时节点忽略历史人工覆盖，始终取现场数据；其余动态节点保留覆盖能力。
@@ -978,13 +951,16 @@ function MeetingCanvasView({ label, meetingId, layout, assets, overrides, dynami
           const minutesView = node.id === 'minutes' && editing?.id !== node.id
             ? buildMinutesBoardView(dynamicContent.minutes?.minutesView, overrideText, dynamicContent.minutes?.text, true) : undefined;
           return (
-            <div key={node.id} className={'canvas-node' + (focusTarget ? ' canvas-node-focus' : '')}
+            <div key={node.id} className={'canvas-node' + (focused ? ' canvas-node-focus' : '')}
               data-module={node.id} data-selected={current}
+              aria-hidden={hidden || undefined}
+              inert={hidden ? true : undefined}
               ref={element => {
                 if (element) nodeRefs.current.set(node.id, element);
                 else nodeRefs.current.delete(node.id);
               }}
               style={{ left: box.x, top: box.y, width: box.width, height: box.height,
+                ...(hidden ? { visibility: 'hidden' as const, pointerEvents: 'none' as const } : {}),
                 '--danmaku-travel': box.width + 'px',
                 '--text-corner-inset': frames && (node.id === 'minutes' || node.id === 'questions')
                   ? Math.min(radius, box.width / 2, box.height / 2) * .3 + 'px' : undefined } as CSSProperties}>
@@ -1001,14 +977,16 @@ function MeetingCanvasView({ label, meetingId, layout, assets, overrides, dynami
                   beginEdit(node, text ?? node.text);
                 }}>
                 <ModuleContent node={node} course={course} activeCourseId={layout.activeCourseId} meetingId={meetingId}
-                  text={editing?.id === node.id ? undefined : text} remainingMs={remainingMs} overtimeMs={overtimeMs} interactive={interactive} qrUrl={qrUrl}
+                  text={editing?.id === node.id ? undefined : text} remainingMs={remainingMs} overtimeMs={overtimeMs}
+                  interactive={canvasInteractive && !hidden} courseInteractive={interactive && liveCanvas && !hidden} courseActive={courseVisible}
+                  qrUrl={qrUrl}
                   interactionMetrics={interactionMetrics} danmakuPlayback={danmakuPlayback}
                   captions={captions} captionFallback={dynamicContent.captions?.text} videoFollow={videoFollow}
                   pagePreview={pagePreview} minutesView={minutesView} phase={phase}
                   composite={compositeActive && node.id === 'minutes'} compositeTitle={compositeTitle}
                   compositeQuestionsText={compositeQuestionsText} compositeEnabled={compositeEnabled}
                   dividerColor={dividers.color}
-                  wallMode={focusTarget ? 'page' : 'window'}
+                  wallMode={focused ? 'page' : 'window'}
                   coursePlayback={coursePlayback} clockOffset={clockOffset} onCoursePlayback={onCoursePlayback} />
                 {editing?.id === node.id && (
                   <textarea ref={editRef} className="canvas-node-editor" value={editing.value}
@@ -1038,6 +1016,22 @@ function MeetingCanvasView({ label, meetingId, layout, assets, overrides, dynami
         </div>
         <div ref={measureRef} className="canvas-measure" aria-hidden="true" />
       </div>
+      {scene === 'break' && <CanvasBreak remainingMs={breakRemainingMs} />}
+      {scene === 'work' && meetingId && <ClassworkBoard meetingId={meetingId} />}
+      {scene === 'summary' && (splitOverlay && meetingId ? (
+        <SummarySplitOverlay meetingId={meetingId} narrative={endNarrative}
+          minutesView={expandedMinutesView ?? { highlights: [], points: [] }} />
+      ) : endNarrative ? (
+        <MinutesNarrativeBoard narrative={endNarrative} pending={minutesPending} interactive={false} expanded />
+      ) : summaryView && (liveLike || summaryView.highlights.length || summaryView.points.length) ? (
+        // 会中/课间切到总结档时仍按阶段纪要呈现（含记录中空态与底部定稿字幕），不显示未生成的“本堂总结”。
+        <MinutesBoard view={summaryView} interactive={false} expanded phase={phase} recording={livePhase} />
+      ) : (
+        <div className="canvas-minutes-board canvas-minutes-narrative is-expanded">
+          <div className="minutes-board-head">课堂纪要</div>
+          <div className="minutes-empty">课堂纪要正在生成中…</div>
+        </div>
+      ))}
     </div>
   );
 }

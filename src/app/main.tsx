@@ -48,9 +48,12 @@ function roleOf(data: AdminSession) {
 function Root() {
   const [session, setSession] = useState<AdminSession | null>(null);
   const [failed, setFailed] = useState(false);
-  // 每次进入（含已登录）都先选身份（管理人员 / 主讲人）；配对链接 /?pair=XXXXXX 直接进入讲台。
-  const [entry, setEntry] = useState<EntryMode>(() => (queryPairCode().length === 6 ? 'stage' : 'choose'));
-  // 本次进入是否已选定身份：即使浏览器保留有效登录 Cookie，也不自动跳过身份选择页。
+  // 配对链接 /?pair=XXXXXX 或 #/stage 直接进讲台入口（已保存续连令牌时自动续连）。
+  const [entry, setEntry] = useState<EntryMode>(() => (
+    queryPairCode().length === 6 || window.location.hash === '#/stage' ? 'stage' : 'choose'
+  ));
+  // 本次进入是否已选定身份：服务端会话有效时（刷新 / 重开）由 load 自动置为 true，
+  // 按服务端返回角色直接进入对应界面，不再重复经过身份选择；未登录 / 会话失效 / 主动切换身份才停在身份选择页。
   const [entered, setEntered] = useState(false);
   const [notice, setNotice] = useState('');
   const hadSession = useRef(false);
@@ -109,6 +112,7 @@ function Root() {
             sessionReplaced.current = false;
             hadSession.current = true;
             lastRole.current = role;
+            setEntered(true);
             setNotice('');
           }
         } else if (hadSession.current) {

@@ -7,6 +7,8 @@ type DeckEntry = {
   presentation?: Presentation;
   users: number;
   lastUsed: number;
+  /** 原始文件字节数：缓存除条数上限外再按总字节设预算，避免多份大课件同时驻留。 */
+  bytes: number;
   retired: boolean;
   failed: boolean;
   controller: AbortController;
@@ -18,6 +20,8 @@ export type PptDeckLease = {
 };
 
 const maxEntries = 3;
+/** 解析结果驻留的内存预算（按原始文件字节估算）；超出时按最近最少使用淘汰空闲条目。 */
+const maxTotalBytes = 160 * 1024 * 1024;
 const entries = new Map<string, DeckEntry>();
 let clock = 0;
 
@@ -51,12 +55,18 @@ function retireEntry(entry: DeckEntry) {
   disposeEntry(entry);
 }
 
+function totalBytes() {
+  let total = 0;
+  for (const entry of entries.values()) total += entry.bytes;
+  return total;
+}
+
 function prune() {
-  if (entries.size <= maxEntries) return;
+  if (entries.size <= maxEntries && totalBytes() <= maxTotalBytes) return;
   const idle = [...entries.values()].filter(entry => entry.users === 0)
     .sort((a, b) => a.lastUsed - b.lastUsed);
   for (const entry of idle) {
-    if (entries.size <= maxEntries) break;
+    if (entries.size <= maxEntries && totalBytes() <= maxTotalBytes) break;
     retireEntry(entry);
   }
 }
@@ -72,12 +82,13 @@ function ensureEntry(url: string, key: string): DeckEntry {
 
   const controller = new AbortController();
   const entry: DeckEntry = {
-    url, key, controller, users: 0, lastUsed: ++clock, retired: false, failed: false,
+    url, key, controller, users: 0, lastUsed: ++clock, bytes: 0, retired: false, failed: false,
     promise: undefined as unknown as Promise<Presentation>,
   };
   entry.promise = (async () => {
     const bytes = await readBytes(url, controller.signal);
     if (controller.signal.aborted) throw new DOMException('解析已取消', 'AbortError');
+    entry.bytes = bytes.byteLength;
     const presentation = await parseBytes(bytes);
     entry.presentation = presentation;
     return presentation;

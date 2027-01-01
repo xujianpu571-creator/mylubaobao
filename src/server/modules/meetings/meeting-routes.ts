@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { type FastifyInstance, type FastifyReply } from 'fastify';
 import { isMeetingLifecycleAction } from '../../../contracts/actions.ts';
+import { mergeCoursePage } from '../../../contracts/course-page.ts';
 import { isCanvasLayout, isDynamicTextId, layoutLimits, type Surface } from '../../../contracts/layout.ts';
 import { breakCountdownLimits, countdownLimits, type MeetingCommand } from '../../../contracts/meeting.ts';
 import type { createMeetingArchiveService } from '../archives/meeting-archive-service.ts';
@@ -55,6 +56,21 @@ function pageNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= 100_000;
 }
 
+/** 页内动画步数：0 起的批次数，允许 0（无动画页）。 */
+function stepNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 100_000;
+}
+
+function validCursor(body: Record<string, unknown>): boolean {
+  if (!pageNumber(body.page)) return false;
+  if (body.step !== undefined && !stepNumber(body.step)) return false;
+  if (body.steps !== undefined && !stepNumber(body.steps)) return false;
+  if (body.count !== undefined && !pageNumber(body.count)) return false;
+  if (body.landing !== undefined && body.landing !== 'terminal') return false;
+  if (typeof body.step === 'number' && typeof body.steps === 'number' && body.step > body.steps) return false;
+  return true;
+}
+
 function surface(value: unknown): value is Surface {
   return value === 'display' || value === 'mobile';
 }
@@ -91,8 +107,7 @@ function isMeetingCommand(body: unknown): body is MeetingCommand {
         body.scene === 'interaction' || body.scene === 'summary' || body.scene === 'work' ||
         body.scene === 'break');
     case 'course-page':
-      return allows('page', 'count') && pageNumber(body.page) &&
-        (body.count === undefined || pageNumber(body.count));
+      return allows('page', 'step', 'steps', 'landing', 'count') && validCursor(body);
     case 'course-playback':
       return allows('assetId', 'playing', 'positionMs') && id(body.assetId) && typeof body.playing === 'boolean' &&
         typeof body.positionMs === 'number' && Number.isFinite(body.positionMs) &&
@@ -170,15 +185,14 @@ export function registerMeetingRoutes(app: FastifyInstance, store: Store, archiv
     onArchiveDeleted?.(request.params.id);
     reply.code(204);
   }));
-  // 讲台端翻页上报共享页码：兼容旧的 { page } / { page, count }（未选课件时），
+  // 讲台端翻页上报共享游标：兼容旧的 { page } / { page, count }（未选课件时），
   // 选定课件后同时校验课件 ID 与页码版本，换课件（包括 A → B → A）后旧请求不能覆盖新画面。
   // 以当前 revision 复用 course-page 命令，讲台因此不必持有整份会议命令权限。
   app.patch<MeetingParams>('/api/meetings/:id/course-page', (request, reply) => respond(reply, () => {
     if (!id(request.params.id)) invalid('会议 ID 格式无效。');
     const body = request.body;
-    if (!record(body) || !hasOnly(body, ['page', 'count', 'assetId', 'expectedPageRevision']) ||
-        !pageNumber(body.page) ||
-        (body.count !== undefined && !pageNumber(body.count)) ||
+    if (!record(body) || !hasOnly(body, ['page', 'step', 'steps', 'landing', 'count', 'assetId', 'expectedPageRevision']) ||
+        !validCursor(body) ||
         (body.assetId !== undefined && !id(body.assetId)) ||
         (body.expectedPageRevision !== undefined && body.expectedPageRevision !== 0 &&
           !revision(body.expectedPageRevision))) invalid('课件页码无效。');
@@ -188,12 +202,18 @@ export function registerMeetingRoutes(app: FastifyInstance, store: Store, archiv
     if ((body.assetId ?? null) !== active || (active && body.expectedPageRevision !== current.coursePage.revision)) {
       throw new MeetingStoreError(409, 'COURSE_CHANGED', '课件或页码已更新。');
     }
-    // 回显（同页且总屏数未变）不推进页码版本；同页但总屏数变化（如窗口缩放）仍需写入。
-    if (current.phase !== 'ended' && current.coursePage.page === body.page &&
-        (body.count === undefined || body.count === current.coursePage.count)) return current;
+    // 回显（页、步、总步数、落点、总屏数都未变）不推进页码版本；同页但步数/总屏数变化仍需写入。
+    const cursor = {
+      page: body.page as number,
+      ...(body.step === undefined ? {} : { step: body.step as number }),
+      ...(body.steps === undefined ? {} : { steps: body.steps as number }),
+      ...(body.landing === undefined ? {} : { landing: body.landing as 'terminal' }),
+      ...(body.count === undefined ? {} : { count: body.count as number }),
+    };
+    const merged = mergeCoursePage(current.coursePage, cursor);
+    if (current.phase !== 'ended' && merged.revision === current.coursePage.revision) return current;
     return store.applyCommand(request.params.id, {
-      action: 'course-page', page: body.page,
-      ...(body.count === undefined ? {} : { count: body.count }),
+      action: 'course-page', ...cursor,
       requestId: randomUUID(), expectedRevision: current.revision,
     });
   }));

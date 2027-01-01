@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isMeetingLifecycleAction } from '../../contracts/actions.ts';
+import { mergeCoursePage } from '../../contracts/course-page.ts';
 import { dynamicTextIds } from '../../contracts/layout.ts';
 import type { MeetingAction, MeetingCommand, MeetingSnapshot } from '../../contracts/meeting.ts';
 import { meetingApi, meetingErrorText, MeetingRequestError } from './meeting-api.ts';
@@ -78,10 +79,16 @@ function showEdit(snapshot: MeetingSnapshot, item: QueuedAction, serverNow: numb
     return { ...snapshot, displayOverrides: { ...snapshot.displayOverrides, [action.surface]: overrides } };
   }
   if (action.action === 'set-stage-scene') return { ...snapshot, stageScene: action.scene };
-  if (action.action === 'course-page' && item.targetCourseId === snapshot.layouts.display.activeCourseId &&
-      action.page !== snapshot.coursePage.page) {
-    // 控台翻页保留讲台上报的总页数（H5 滚动分屏），只更新页码与版本。
-    return { ...snapshot, coursePage: { ...snapshot.coursePage, page: action.page, revision: snapshot.coursePage.revision + 1 } };
+  if (action.action === 'course-page' && item.targetCourseId === snapshot.layouts.display.activeCourseId) {
+    // 控台翻页按共享游标规则乐观合并（步进/换页/落点与 revision 同一套算法），总屏数等未给字段保持原值。
+    const merged = mergeCoursePage(snapshot.coursePage, {
+      page: action.page,
+      ...(action.step === undefined ? {} : { step: action.step }),
+      ...(action.steps === undefined ? {} : { steps: action.steps }),
+      ...(action.landing === undefined ? {} : { landing: action.landing }),
+      ...(action.count === undefined ? {} : { count: action.count }),
+    });
+    return merged === snapshot.coursePage ? snapshot : { ...snapshot, coursePage: merged };
   }
   if (action.action === 'course-playback') {
     // 必须用当前服务端时间：快照里的 serverTime 是上一次状态变化的时间，空闲越久越陈旧，
@@ -137,6 +144,8 @@ export function useMeetingSession(enabled: boolean) {
     const previousMinutesSig = minutesViewSignature(before?.dynamicContent.minutes);
     if (force || value.id !== before?.id || value.revision !== before.revision ||
         value.coursePage.page !== before?.coursePage.page || value.coursePage.revision !== before?.coursePage.revision ||
+        value.coursePage.step !== before?.coursePage.step || value.coursePage.steps !== before?.coursePage.steps ||
+        value.coursePage.landing !== before?.coursePage.landing ||
         value.coursePage.count !== before?.coursePage.count ||
         value.coursePlayback.revision !== before?.coursePlayback.revision ||
         value.coursePlayback.playing !== before?.coursePlayback.playing ||

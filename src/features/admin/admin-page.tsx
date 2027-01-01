@@ -457,7 +457,11 @@ function AdminEditor({ inspectorWidth, onInspectorWidthChange, session, snapshot
   const refreshMonitorEntry = useCallback(() => undefined, [])
   const monitorCoursePage = useMemo(() => ({
     page: snapshot.coursePage.page, revision: snapshot.coursePage.revision,
-  }), [snapshot.coursePage.page, snapshot.coursePage.revision])
+    ...(snapshot.coursePage.step === undefined ? {} : { step: snapshot.coursePage.step }),
+    ...(snapshot.coursePage.steps === undefined ? {} : { steps: snapshot.coursePage.steps }),
+    ...(snapshot.coursePage.landing === undefined ? {} : { landing: snapshot.coursePage.landing }),
+  }), [snapshot.coursePage.page, snapshot.coursePage.revision, snapshot.coursePage.step,
+    snapshot.coursePage.steps, snapshot.coursePage.landing])
   const [h5, setH5] = useState<{ assetId: string; count: number }>()
   const onH5Count = useCallback((assetId: string, count: number) => {
     setH5(last => last?.assetId === assetId && last.count === count ? last : { assetId, count })
@@ -602,7 +606,7 @@ function AdminEditor({ inspectorWidth, onInspectorWidthChange, session, snapshot
           <AdminCourseStrip assets={assets} layout={layout} coursePage={snapshot.coursePage}
             h5Count={h5 && h5.assetId === layout.activeCourseId ? h5.count : undefined}
             disabled={layoutDisabled} uploading={uploading} uploadPercent={uploadPercent} loadError={assetError}
-            onCoursePage={page => void send({ action: 'course-page', page })}
+            onCoursePage={change => void send({ action: 'course-page', ...change })}
             onSelectCourse={assetId => void send({ action: 'select-course', assetId })}
             onChangeLayout={changeLayout}
             onRemark={(assetId, remark) => void saveRemark(assetId, remark)}

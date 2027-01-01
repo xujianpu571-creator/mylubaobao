@@ -42,9 +42,36 @@ export const stageSceneLabels: Record<StageScene, string> = {
 export interface CoursePageState {
   page: number;
   revision: number;
+  /**
+   * 当前页已完成的动画批次（0 起）：PPT 为动画点击批次数，Keynote 为构建阶段；
+   * 无动画课件或尚未上报时缺省，按 0 处理。
+   */
+  step?: number;
+  /** 当前页动画总批次数；无动画或未知时缺省。 */
+  steps?: number;
+  /**
+   * 受控跳页的落点指令：'terminal' 表示落到该页终态（控台直接跳页、回退到上一页）。
+   * 讲台落位并回报具体 step 后清除，不长期留在状态里。
+   */
+  landing?: 'terminal';
   /** H5 滚动分屏课件上报的总屏数（一屏一页）；其它课件或尚未上报时缺省。 */
   count?: number;
 }
+/** 讲台/控台推进共享课件游标时提交的变更（未给的字段表示保持或按换页规则清空）。 */
+export type CoursePageChange = {
+  page: number;
+  step?: number;
+  steps?: number;
+  landing?: 'terminal';
+  count?: number;
+};
+/** 讲台渲染器向共享游标上报的当前位置（不含跳页落点指令）。 */
+export type CourseCursorReport = {
+  page: number;
+  step?: number;
+  steps?: number;
+  count?: number;
+};
 /** 当前课件（音频/视频）的共享播放状态：讲台与控台都按它播放/暂停/定位。 */
 export interface CoursePlaybackState {
   /** 状态所属课件；与当前课件不一致时视为过期。 */
@@ -98,7 +125,7 @@ export type MeetingAction =
   | { action: 'set-display-override'; surface: Surface; module: DynamicTextId; text: string | null }
   | { action: 'countdown'; operation: CountdownOperation; durationMs?: number; breakDurationMs?: number }
   | { action: 'set-stage-scene'; scene: StageScene }
-  | { action: 'course-page'; page: number; count?: number }
+  | { action: 'course-page'; page: number; step?: number; steps?: number; landing?: 'terminal'; count?: number }
   | { action: 'course-playback'; assetId: string; playing: boolean; positionMs: number };
 
 export type MeetingCommand = MeetingAction & { requestId: string; expectedRevision: number };

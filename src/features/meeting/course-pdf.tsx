@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Button, Field, IconButton, Switch } from '../../components/ui/controls.tsx';
+import { Button, Field, IconButton } from '../../components/ui/controls.tsx';
 import type { PdfPageResult } from '../../contracts/interaction.ts';
-import type { CoursePageState } from '../../contracts/meeting.ts';
+import type { CourseCursorReport, CoursePageState } from '../../contracts/meeting.ts';
 import { useVoiceCommandCapture } from '../voice-command/use-agent-voice.ts';
 import { matchPdfPageVoiceCommand } from './meeting-actions.ts';
 import { usePageGestures } from './page-gestures.ts';
 import { interactionApi, meetingErrorText, MeetingRequestError } from './meeting-api.ts';
+import { useCourseKeys } from './presenter-keys.ts';
 import { loadCoursePage, peekCoursePage, prefetchCoursePage } from './course-page-cache.ts';
 
 type PageFollowScope = PdfPageResult & {
@@ -25,9 +26,11 @@ export type PagePreview = {
   locked?: boolean;
   /** 控台受控页码：讲台跟随它翻页；无同步句柄时镜像用它本地渲染当前页（不会发布）。 */
   directorPage?: CoursePageState;
+  /** 当前是否真正显示在画面上：被覆盖场景遮住时屏蔽本地翻页，但保持挂载。 */
+  active?: boolean;
   onH5Count?: (assetId: string, count: number) => void;
-  /** 本端作为页码发起端（讲台）：本地翻页成功后上报共享页码，控台监看随之同步；H5 滚动分屏另带总屏数。 */
-  onPage?: (page: number, count?: number) => void;
+  /** 本端作为页码发起端（讲台）：本地翻页成功后上报共享游标，控台监看随之同步；H5 滚动分屏另带总屏数。 */
+  onPage?: (cursor: CourseCursorReport) => void;
   /** 课件选框宽高比（Word 按它重排；PDF 忽略）。变化时防抖后再取新图，旧图保留到新图返回。 */
   aspect?: number;
   voice?: { scope: string; microphoneBusy: boolean; isCurrent: () => boolean };
@@ -35,12 +38,11 @@ export type PagePreview = {
 
 type PageImage = { page: number; pageCount: number; url: string };
 type PageRequest = { grantId?: string; page: number; expectedVersion: number; sequence: number };
-const presenterKeyIntervalMs = 500;
 
 const clampAspect = (value: number) => Math.min(4, Math.max(0.3, Math.round(value * 1000) / 1000));
 
 export function CoursePages({
-  id, name, kind = 'pdf', toolbar, sync, voice: voiceOptions, locked = false, directorPage, onPage, aspect,
+  id, name, kind = 'pdf', toolbar, sync, voice: voiceOptions, locked = false, directorPage, onPage, aspect, active = true,
 }: Partial<PagePreview> & { id: string; name: string; kind?: 'pdf' | 'word' }) {
   const { follow, syncPending = false, syncError, syncNotice, refreshEntry } = sync ?? {};
   // 用 ref 持有 refreshEntry：父组件每次渲染新建回调也不会重启取页 effect。
@@ -70,8 +72,6 @@ export function CoursePages({
   const [error, setError] = useState('');
   const [grantChanged, setGrantChanged] = useState(false);
   const [voiceFeedback, setVoiceFeedback] = useState('');
-  const [presenterKeys, setPresenterKeys] = useState(false);
-  const lastPresenterKeyAt = useRef<number | null>(null);
   const voiceStatusId = useId();
   const { meetingId, entryVersion, grantId } = follow ?? {};
   const selection = !syncPending && requested?.grantId === grantId ? requested : undefined;
@@ -234,50 +234,14 @@ export function CoursePages({
   function navigateManually(next: number) {
     if (voiceActive) voice.close();
     setVoiceFeedback('');
-    if (navigate(next)) onPage?.(next);
+    if (navigate(next)) onPage?.({ page: next });
   }
 
-  useLayoutEffect(() => {
-    const host = preview.current;
-    if (!host) return;
-    const dialog = host.closest('dialog');
-    // 讲台（无 toolbar、有 onPage、未锁定）同样接受键盘翻页；旧 toolbar 路径保留。
-    const stage = !toolbar && !locked && onPage ? host.closest('.stage-page') : null;
-    const root = dialog ?? stage;
-    if (!toolbar && !stage) return;
-    function handlePageKey(event: KeyboardEvent) {
-      const pageKey = event.key === 'PageUp' || event.key === 'PageDown';
-      const presenterKey = presenterKeys && (event.key === 'ArrowUp' || event.key === 'ArrowDown');
-      const stageArrow = !!stage && (event.key === 'ArrowUp' || event.key === 'ArrowDown' ||
-        event.key === 'ArrowLeft' || event.key === 'ArrowRight');
-      if ((dialog && !dialog.open) || (!pageKey && !presenterKey && !stageArrow) ||
-          event.defaultPrevented || event.isComposing || (event.repeat && !presenterKey) ||
-          event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      const target = event.target;
-      if (target instanceof Element) {
-        // A focused page button can become disabled at the first or last page, moving focus to the body.
-        const inScope = root ? root.contains(target) : false;
-        if (!inScope && target !== document.body && target !== document.documentElement) return;
-        if (target.closest('input, textarea, select, [role="textbox"]') ||
-            (target instanceof HTMLElement && target.isContentEditable)) return;
-        // 独立的模态弹窗（如控件确认框）打开时不抢方向键。
-        if (stage && target.closest('dialog[open]')) return;
-      }
-      if (presenterKey) {
-        const previous = lastPresenterKeyAt.current;
-        lastPresenterKeyAt.current = event.timeStamp;
-        if (event.repeat || (previous !== null && event.timeStamp - previous < presenterKeyIntervalMs)) {
-          event.preventDefault();
-          return;
-        }
-      }
-      if (!count || controlsBlocked) return;
-      event.preventDefault();
-      const previous = event.key === 'PageUp' || event.key === 'ArrowUp' || event.key === 'ArrowLeft';
-      navigateManually(page + (previous ? -1 : 1));
-    }
-    document.addEventListener('keydown', handlePageKey);
-    return () => document.removeEventListener('keydown', handlePageKey);
+  // 讲台统一翻页输入层：与 PPT/Keynote/H5 同一套按键映射与输入焦点排除；翻页笔方向键不再单独开关。
+  useCourseKeys({
+    enabled: !locked && active && (!!toolbar || !!onPage) && count > 0 && !controlsBlocked,
+    onTurn: direction => navigateManually(direction === 'previous' ? page - 1 : page + 1),
+    scope: preview,
   });
 
   const loadStatus = syncPending ? '正在确认手机同步状态…' : recovering ? '正在读取当前共享页码…' : `正在读取 ${format} 第 ${page} 页…`;
@@ -299,7 +263,7 @@ export function CoursePages({
         event.preventDefault();
         navigateManually(Number(new FormData(event.currentTarget).get('page')));
       }}>
-        <Button aria-keyshortcuts={presenterKeys ? 'PageUp ArrowUp' : 'PageUp'}
+        <Button aria-keyshortcuts="PageUp ArrowLeft"
           disabled={controlsBlocked || page <= 1} onClick={() => navigateManually(page - 1)}>上一页</Button>
         <div className="course-pdf-jump">
           <Field aria-label={`${format} 页码`} name="page" type="number" min={1} max={count} step={1} required
@@ -309,19 +273,12 @@ export function CoursePages({
           <span aria-label={`共 ${count} 页`}>/ {count}</span>
           <Button type="submit" disabled={controlsBlocked}>跳转</Button>
         </div>
-        <Button aria-keyshortcuts={presenterKeys ? 'PageDown ArrowDown' : 'PageDown'}
+        <Button aria-keyshortcuts="PageDown ArrowRight"
           disabled={controlsBlocked || page >= count} onClick={() => navigateManually(page + 1)}>下一页</Button>
         {voiceOptions && <IconButton icon="mic" label={voiceActive ? `取消 ${voiceCommandLabel}` : `说一条 ${voiceCommandLabel}`}
           title={!voiceActive && voiceBlocked ? voiceBlocked : undefined} className="meeting-voice-command"
           aria-pressed={voiceActive} aria-disabled={!voiceActive && !!voiceBlocked || undefined}
           aria-describedby={voiceStatus ? voiceStatusId : undefined} onClick={toggleVoice} />}
-        <div className="course-pdf-presenter">
-          <span>翻页笔方向键</span>
-          <Switch label="翻页笔方向键" checked={presenterKeys} onChange={enabled => {
-            lastPresenterKeyAt.current = null;
-            setPresenterKeys(enabled);
-          }} />
-        </div>
       </form>}
       {voiceStatus && <p id={voiceStatusId} className="course-pdf-status" role={voice.error ? 'alert' : 'status'}>{voiceStatus}</p>}
       {!syncPending && !error && (grantChanged || (conflict && !recovering)) &&

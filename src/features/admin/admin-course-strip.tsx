@@ -4,6 +4,8 @@ import { Button, Field, IconButton } from '../../components/ui/controls.tsx';
 import { Icon } from '../../components/ui/icon.tsx';
 import { assetRemarkLength, canRemoveCourse, cleanAssetRemark, maxAssetRemarkLength, type Asset } from '../../contracts/assets.ts';
 import type { CanvasLayout } from '../../contracts/layout.ts';
+import type { CoursePageChange, CoursePageState } from '../../contracts/meeting.ts';
+import { advanceCursor, retreatCursor } from '../../contracts/course-page.ts';
 import { assetContentUrl, assetKeynoteDeckUrl } from '../meeting/meeting-api.ts';
 import { loadCoursePage, peekCoursePage } from '../meeting/course-page-cache.ts';
 import { loadPptThumb, loadTextPreview, peekPptThumb, peekTextPreview } from '../meeting/course-thumb-cache.ts';
@@ -58,13 +60,13 @@ export function AdminCourseStrip({
 }: {
   assets: Asset[];
   layout: CanvasLayout;
-  coursePage: { page: number; revision: number; count?: number };
+  coursePage: CoursePageState;
   h5Count?: number;
   disabled: boolean;
   uploading: boolean;
   uploadPercent: number | null;
   loadError: string;
-  onCoursePage: (page: number) => void;
+  onCoursePage: (change: CoursePageChange) => void;
   onSelectCourse: (assetId: string) => void;
   onChangeLayout: (layout: CanvasLayout) => void;
   onRemark: (assetId: string, remark: string) => void;
@@ -184,8 +186,14 @@ export function AdminCourseStrip({
   const pageError = pages === null || activePreview?.status === 'error' ? '无法读取课件页数。' : '';
   const currentPage = (pages && resolvePptPage(pages, coursePage.page)) ?? coursePage.page;
   const index = pages?.visible.indexOf(currentPage) ?? -1;
-  const previous = pages ? pages.visible[index - 1] : currentPage > 1 ? currentPage - 1 : undefined;
-  const next = pages ? pages.visible[index + 1] : total !== null && currentPage < total ? currentPage + 1 : undefined;
+  const previousPage = pages ? pages.visible[index - 1] : currentPage > 1 ? currentPage - 1 : undefined;
+  const nextPage = pages ? pages.visible[index + 1] : total !== null && currentPage < total ? currentPage + 1 : undefined;
+  // 共享游标：本页还有动画批（PPT 点击批次 / Keynote 构建阶段）时，控台上一页/下一页先推进一批；
+  // 批次数归零或到头才翻页（回退到上一页落终态，前进到下一页从第 0 步开始）。
+  const currentStep = Math.max(0, coursePage.step ?? 0);
+  const steps = Math.max(0, coursePage.steps ?? 0);
+  const previousChange = retreatCursor({ page: currentPage, step: currentStep, steps }, previousPage);
+  const nextChange = advanceCursor({ page: currentPage, step: currentStep, steps }, nextPage);
   const [pageDraft, setPageDraft] = useState<string | null>(null);
   const pageDone = useRef(false);
 
@@ -207,7 +215,9 @@ export function AdminCourseStrip({
     setPageDraft(null);
     if (disabled || total === null || !Number.isSafeInteger(value) || value < 1 || value > total) return;
     const target = pages ? resolvePptPage(pages, value) : value;
-    if (target && target !== currentPage) onCoursePage(target);
+    if (!target) return;
+    // 控台直接跳页落该页终态（完整页面），讲台与监看不再停在第 0 步虚线动画态。
+    if (target !== currentPage || currentStep < steps) onCoursePage({ page: target, landing: 'terminal' });
   }
 
   function submitPage(event: FormEvent) {
@@ -383,10 +393,13 @@ export function AdminCourseStrip({
           <span role="status">未获取 HTML 翻页信息，请在讲台操作</span>
         ) : activeCourse && pagedKind && (
           <div className="console-pager" role="group" aria-label="课件翻页">
-            <Button disabled={disabled || !previous} onClick={() => previous && onCoursePage(previous)}>上一页</Button>
+            <Button disabled={disabled || !previousChange} onClick={() => previousChange && onCoursePage(previousChange)}>
+              {previousChange && previousChange.page === currentPage ? '上一步' : '上一页'}
+            </Button>
             {pageDraft === null ? (
               <button type="button" className="console-page" disabled={disabled || total === null}
-                aria-label={`第 ${currentPage} 页，共 ${total ?? '未知'} 页，点击跳页`}
+                aria-label={`第 ${currentPage} 页，共 ${total ?? '未知'} 页` +
+                  (steps > 0 ? `，第 ${currentStep} 步，共 ${steps} 步` : '') + '，点击跳页'}
                 title={total === null ? '正在读取页数' : '点击输入页码'}
                 onClick={startPageEdit}>
                 <span className="console-page-current">{currentPage}</span>
@@ -407,7 +420,13 @@ export function AdminCourseStrip({
                 <span className="console-page-total">/ {total ?? '…'}</span>
               </form>
             )}
-            <Button disabled={disabled || !next} onClick={() => next && onCoursePage(next)}>下一页</Button>
+            {steps > 0 && (
+              <span className="console-page-step" title="讲台当前页动画进度"
+                aria-label={`本页第 ${currentStep} 步，共 ${steps} 步`}>{currentStep}/{steps} 步</span>
+            )}
+            <Button disabled={disabled || !nextChange} onClick={() => nextChange && onCoursePage(nextChange)}>
+              {nextChange && nextChange.page === currentPage ? '下一步' : '下一页'}
+            </Button>
           </div>
         )}
         {pageError && (

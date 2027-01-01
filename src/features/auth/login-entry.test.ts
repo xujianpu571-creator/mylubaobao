@@ -85,20 +85,22 @@ test('切换身份回首页：高亮上次身份并展示退出提示，不改�
   assert.ok(helper.includes("'mylubaobao:switch-identity'") && helper.includes("'mylubaobao:switch-notice'"));
 });
 
-test('登录入口：首屏先选身份，配对链接直达讲台，管理人员与主讲人分流', () => {
+test('登录入口：未登录先选身份，会话有效刷新自动进入原身份，配对链接直达讲台', () => {
   assert.match(identity, /title: '管理人员'[\s\S]*?title: '主讲人'/);
   assert.match(identity, /title: '管理人员', sub: '管理员 · 教务人员'/, '管理人员卡片包含教务人员');
-  assert.match(main, /useState<EntryMode>\(\(\) => \(queryPairCode\(\)\.length === 6 \? 'stage' : 'choose'\)\)/,
-    '默认身份选择，带合法 pair 参数时直达讲台');
+  assert.match(main, /useState<EntryMode>\(\(\) => \(\s*queryPairCode\(\)\.length === 6 \|\| window\.location\.hash === '#\/stage' \? 'stage' : 'choose'\s*\)\)/,
+    '默认身份选择，带合法 pair 参数或 #/stage 时直达讲台入口');
   assert.match(main, /setEntry\(id === 'staff' \? 'admin' : 'stage'\)/, '管理人员进账号登录，主讲人进配对码页');
   assert.match(main, /if \(queryPairCode\(\)\.length === 6\) \{[\s\S]*?<StagePairing[\s\S]*?onBack=\{backToChoose\}/,
     '配对链接优先于已登录会话兑换讲台');
   assert.ok(!main.includes('onSwitchAccount') && !pairing.includes('onSwitchAccount'), '讲台入口只留配对码，不再提供主讲人账号登录');
-  assert.match(main, /useState\(false\)/, '本次进入默认未选定身份，已登录也必须先经过身份选择');
+  assert.match(main, /if \(data\.authenticated\) \{[\s\S]*?setEntered\(true\);[\s\S]*?setNotice\(''\)/,
+    '会话有效（刷新 / 重开）直接恢复原身份进入应用，不再重复身份选择');
+  assert.ok(!main.includes('即使浏览器保留有效登录 Cookie，也不自动跳过身份选择页'), '旧的强制身份选择说明已移除');
   assert.match(main, /if \(session\.authenticated && entered\) \{\s*return <App role=/,
-    '身份选择只在本次已选身份后进入应用，Cookie 有效也不再自动跳过');
+    '服务端会话有效且已确定身份后进入应用');
   assert.match(main, /const chooseIdentity = \(id: 'staff' \| 'speaker' \| 'student'\) => \{[\s\S]*?role === 'admin' \|\| role === 'staff'[\s\S]*?role === 'stage'\) \{ setEntry\('choose'\)/,
-    '身份匹配已有会话直接进入，不匹配则显示对应登录 / 配对码页');
+    '未登录时身份匹配已有会话直接进入，不匹配则显示对应登录 / 配对码页');
   assert.match(main, /url\.searchParams\.delete\('pair'\)/, '离开配对码页时清掉地址里的配对码');
 });
 

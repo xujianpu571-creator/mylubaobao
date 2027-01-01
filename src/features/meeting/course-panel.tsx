@@ -27,8 +27,10 @@ function TextPreview({ url }: { url: string }) {
 }
 
 // 画布每秒按秒级时钟重渲染时，课件区域 props 稳定则直接跳过，不重复走图片/PPT/页面组件。
-export const CoursePreview = memo(function CoursePreview({ asset, id, interactive, videoFollow, pagePreview, phase, aspect, playback, clockOffset, onPlayback }: {
-  asset?: Asset; id: string | null; interactive: boolean; videoFollow?: VideoFollowScope;
+export const CoursePreview = memo(function CoursePreview({ asset, id, interactive, active = true, videoFollow, pagePreview, phase, aspect, playback, clockOffset, onPlayback }: {
+  asset?: Asset; id: string | null; interactive: boolean;
+  /** 当前是否真正显示在画面上：被覆盖场景遮住时只屏蔽翻页输入与上报，课件保持挂载不重建。 */
+  active?: boolean; videoFollow?: VideoFollowScope;
   pagePreview?: PagePreview; phase?: MeetingPhase; aspect?: number;
   playback?: CoursePlaybackState | null; clockOffset?: number; onPlayback?: CourseMediaCommand;
 }) {
@@ -49,7 +51,7 @@ export const CoursePreview = memo(function CoursePreview({ asset, id, interactiv
         <audio className="course-media" src={url} controls playsInline onError={() => setFailed(true)}>
           当前浏览器无法播放音频
         </audio></div>;
-    case 'pdf': return pagePreview ? <CoursePages id={id} name={asset.name} {...pagePreview} aspect={aspect} />
+    case 'pdf': return pagePreview ? <CoursePages id={id} name={asset.name} {...pagePreview} active={active} aspect={aspect} />
       : <object className="course-media" data={url} type="application/pdf" aria-label={asset.name} tabIndex={interactive ? 0 : -1}>
         <div className="canvas-module-placeholder">当前浏览器无法预览 PDF</div>
       </object>;
@@ -57,14 +59,14 @@ export const CoursePreview = memo(function CoursePreview({ asset, id, interactiv
     // H5 只在无脚本同源权限的沙箱里运行；服务端同时下发 CSP sandbox 兜底。
     // 讲台/控台走带翻页桥接的视图（h5bridge=1），编辑画布上不接指针事件，避免拖拽/缩放被 iframe 吃掉。
     case 'html': return <CourseH5 key={url} assetId={id} onCount={pagePreview?.onH5Count} url={url + (url.includes('?') ? '&' : '?') + 'h5bridge=1'}
-      name={asset.name} interactive={interactive} locked={pagePreview?.locked}
+      name={asset.name} interactive={interactive} active={active} locked={pagePreview?.locked}
       directorPage={pagePreview?.directorPage} onPage={pagePreview?.onPage} />;
-    case 'word': return <CoursePages id={id} name={asset.name} kind="word" {...pagePreview} aspect={aspect} />;
+    case 'word': return <CoursePages id={id} name={asset.name} kind="word" {...pagePreview} active={active} aspect={aspect} />;
     case 'ppt': return <CoursePpt url={url} cacheKey={asset.checksum} name={asset.name}
-      interactive={interactive} toolbar={pagePreview?.toolbar}
+      interactive={interactive} active={active} toolbar={pagePreview?.toolbar}
       locked={pagePreview?.locked} directorPage={pagePreview?.directorPage} onPage={pagePreview?.onPage} />;
     case 'keynote': return <CourseKeynote id={id} checksum={asset.checksum} name={asset.name}
-      interactive={interactive} toolbar={pagePreview?.toolbar}
+      interactive={interactive} active={active} toolbar={pagePreview?.toolbar}
       locked={pagePreview?.locked} directorPage={pagePreview?.directorPage} onPage={pagePreview?.onPage} />;
   }
 });

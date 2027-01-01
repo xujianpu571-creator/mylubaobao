@@ -357,6 +357,52 @@ test('讲台翻页上报可附带总屏数 count：仅讲台上报写入，控�
   assert.deepEqual(command.json().coursePage, { page: 5, revision: 4, count: 11 });
 });
 
+test('共享游标 step/steps/landing：同页步进递增 revision、换页清步数、落点指令由讲台回报清除', async t => {
+  const db = new DatabaseSync(':memory:');
+  const app = Fastify();
+  t.after(async () => {
+    await app.close();
+    db.close();
+  });
+  registerMeetingRoutes(app, createMeetingStore(db, () => false), createMeetingArchiveService(createAssetStore(db, undefined)));
+  let current = (await app.inject('/api/meetings/current')).json<MeetingSnapshot>();
+  const url = '/api/meetings/' + current.id + '/course-page';
+  const patch = (payload: unknown) => app.inject({ method: 'PATCH', url, payload: payload as object });
+
+  const first = await patch({ page: 2, step: 2, steps: 4 });
+  assert.equal(first.statusCode, 200, first.body);
+  assert.deepEqual(first.json().coursePage, { page: 2, revision: 1, step: 2, steps: 4 });
+  const echo = await patch({ page: 2, step: 2, steps: 4 });
+  assert.deepEqual(echo.json().coursePage, { page: 2, revision: 1, step: 2, steps: 4 }, '同步游标回显不递增 revision');
+  const moreSteps = await patch({ page: 2, steps: 5 });
+  assert.equal(moreSteps.statusCode, 200, moreSteps.body);
+  assert.deepEqual(moreSteps.json().coursePage, { page: 2, revision: 2, step: 2, steps: 5 }, '同页只给 steps 时保留 step');
+  const nextPage = await patch({ page: 3 });
+  assert.deepEqual(nextPage.json().coursePage, { page: 3, revision: 3 }, '换页清空上页步数');
+  for (const payload of [{ page: 2, step: -1 }, { page: 2, step: 1.5 }, { page: 2, step: '1' }, { page: 2, step: null },
+    { page: 2, steps: -1 }, { page: 2, steps: '3' }, { page: 2, step: 4, steps: 2 }, { page: 2, landing: 'start' },
+    { page: 2, landing: 'terminal', step: null }, { page: 2, step: 1, extra: 1 }]) {
+    const response = await patch(payload);
+    assert.equal(response.statusCode, 400, JSON.stringify(payload));
+  }
+
+  current = nextPage.json();
+  const send = (payload: Record<string, unknown>, requestId: string) => app.inject({ method: 'POST',
+    url: '/api/meetings/' + current.id + '/commands',
+    payload: { requestId, expectedRevision: current.revision, action: 'course-page', ...payload } });
+  const stepCommand = await send({ page: 3, step: 1, steps: 2 }, 'step-1');
+  assert.equal(stepCommand.statusCode, 200, stepCommand.body);
+  assert.deepEqual(stepCommand.json().coursePage, { page: 3, revision: 4, step: 1, steps: 2 });
+  current = stepCommand.json();
+  const landingCommand = await send({ page: 5, landing: 'terminal' }, 'landing-1');
+  assert.equal(landingCommand.statusCode, 200, landingCommand.body);
+  assert.deepEqual(landingCommand.json().coursePage, { page: 5, revision: 5, landing: 'terminal' });
+  // 讲台落终态后回报具体步数：清掉 landing。
+  const settled = await patch({ page: 5, step: 3, steps: 3 });
+  assert.equal(settled.statusCode, 200, settled.body);
+  assert.deepEqual(settled.json().coursePage, { page: 5, revision: 6, step: 3, steps: 3 });
+});
+
 test('讲台翻页绑定课件和页码版本，回显不占会议版本，切回同一课件也拒收旧翻页', async t => {
   const db = new DatabaseSync(':memory:');
   const app = Fastify();

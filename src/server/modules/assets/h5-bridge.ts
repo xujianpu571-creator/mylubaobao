@@ -25,6 +25,7 @@ const bridgeSource = `(function () {
   // 让控台/讲台的 go-page 能按差值补齐方向键次数（不上报假页码）。
   var logicalPage = 1;
   var pageKeys = { ArrowLeft: 'previous', ArrowUp: 'previous', PageUp: 'previous', ArrowRight: 'next', ArrowDown: 'next', PageDown: 'next' };
+  var codeKeys = { 33: 'previous', 37: 'previous', 38: 'previous', 34: 'next', 39: 'next', 40: 'next' };
   var blockers = 'a,button,input,textarea,select,label,summary,details,audio,video,[contenteditable],[role="button"],[role="link"],[role="textbox"],[onclick],[data-h5-turn="off"]';
   function api() {
     var value = window.mylubaobaoCourse;
@@ -159,16 +160,17 @@ const bridgeSource = `(function () {
     }
     setTimeout(report, 0);
   }
-  // 协议型 H5（定义了 mylubaobaoCourse）在 iframe 聚焦时也统一走桥接，避免原生键盘与协议双触发；
-  // 普通 H5 不拦截物理按键，保留它自己的键盘翻页。
+  // 讲台可见（active）时所有 H5 一律由桥接接管翻页键：协议型调 next/prev，滚动分页滚一屏，
+  // 其余派发方向键给页面自身；焦点在 iframe 内也能翻页，且物理键与页面键盘监听不双触发。
   window.addEventListener('keydown', function (event) {
-    if (!active || !api() || (synthetic && synthetic.has(event))) return;
-    var direction = pageKeys[event.key];
+    if (!active || (synthetic && synthetic.has(event))) return;
+    var direction = pageKeys[event.key] || codeKeys[event.keyCode];
     if (!direction) return;
     if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (isTyping(event.target)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
+    post({ source: CHILD, type: 'key', key: event.key, keyCode: event.keyCode || 0, turn: direction });
     turn(direction);
   }, true);
   window.addEventListener('pointerdown', function (event) {

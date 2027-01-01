@@ -566,6 +566,12 @@
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: .82em; font-style: normal; opacity: .62;
 }
+.course-ppt-warning {
+  position: absolute; left: 50%; bottom: 8px; z-index: 2; transform: translateX(-50%);
+  max-width: 90%; padding: .3em .8em; border-radius: 999px;
+  background: var(--surface); color: var(--t1); font-size: .78em; line-height: 1.3;
+  box-shadow: 0 6px 18px -10px var(--shadow, rgba(0, 0, 0, .35)); pointer-events: none;
+}
 .course-pdf { position: relative; height: 100%; background: transparent; }
 .course-pdf > .canvas-module-placeholder { background: var(--surface); color: var(--t1); opacity: 1; }
 /* 控台镜像翻页失败：保留上一页画面，在底部提示原因并可重试。 */
